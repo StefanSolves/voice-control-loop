@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>voice-control-loop | Atlas</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="header">
+    <h1>
+      voice-control-loop
+      <span class="header-sub font-mono">Atlas</span>
+    </h1>
+    <div class="header-right font-mono">
+      <span id="server-url"></span>
+      <span id="conn-dot" class="dot disconnected"></span>
+      <span id="conn-text">connecting</span>
+    </div>
+  </header>
+
+  <div class="controlbar">
+    <div class="controlbar-row">
+      <button id="break-btn" class="btn btn-coral" type="button">Break stream</button>
+      <div class="divider"></div>
+      <div id="mic-controls" class="mic-controls" hidden>
+        <button id="talk-btn" class="btn btn-talk" type="button" aria-pressed="false">
+          Hold to talk
+        </button>
+        <span id="mic-chip" class="mic-chip font-mono" data-state="closed">mic: closed</span>
+      </div>
+      <span class="controlbar-hint font-mono">
+        same effect as the 'b' key in the terminal
+      </span>
+    </div>
+    <div class="controlbar-status font-mono" id="controlbar-status">
+      waiting for events
+    </div>
+  </div>
+
+  <section id="player-section" class="player-section" hidden>
+    <div class="player-header">
+      <span class="section-title no-margin">Live stream</span>
+      <span id="player-status" class="player-status-chip font-mono">waiting</span>
+    </div>
+    <video id="player" controls muted autoplay playsinline></video>
+  </section>
+
+  <main class="main-grid">
+    <section class="panel">
+      <div class="section-title">Stream status</div>
+      <div id="status-tile" class="status-tile healthy">
+        <span class="status-label">state</span>
+        <span class="status-value" id="status-value">healthy</span>
+        <span class="status-detail font-mono" id="status-detail">steady</span>
+      </div>
+    </section>
+
+    <section class="panel">
+      <div class="section-title">Atlas</div>
+      <div class="atlas-panel">
+        <div>
+          <div class="atlas-label">Last proposal</div>
+          <div class="atlas-proposal font-mono" id="atlas-proposal">none</div>
+        </div>
+        <div>
+          <div class="atlas-label">Last said</div>
+          <div class="atlas-said" id="atlas-said">&mdash;</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <section class="events-section">
+    <div class="events-header">
+      <span class="section-title no-margin">Events</span>
+      <span class="event-count font-mono" id="event-count">(0)</span>
+    </div>
+    <div class="events font-mono" id="events" aria-live="polite"></div>
+  </section>
+
+  <script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+  <script src="/app.js"></script>
+</body>
+</html>
