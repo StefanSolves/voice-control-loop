@@ -13,7 +13,7 @@ func TestShutdownToolRequiresConfirmation(t *testing.T) {
 }
 
 func TestShutdownToolDeclarationBasics(t *testing.T) {
-	d := ShutdownTool{}.Declaration()
+	d := ShutdownTool{}.Spec()
 	if d.Name != "shutdown" {
 		t.Errorf("want name=shutdown, got %q", d.Name)
 	}

@@ -10,81 +10,52 @@ import (
 	"log"
 	"sync"
 	"time"
+
+	"voice-control-loop/internal/ports"
 )
-
-// State is the externally observable health of the stream.
-type State int
-
-const (
-	StateHealthy State = iota
-	StateDegraded
-	StateSelfHealed
-)
-
-func (s State) String() string {
-	switch s {
-	case StateHealthy:
-		return "healthy"
-	case StateDegraded:
-		return "degraded"
-	case StateSelfHealed:
-		return "self-healed"
-	default:
-		return "unknown"
-	}
-}
-
-// EventKind distinguishes anomaly notifications from recovery notifications.
-type EventKind int
-
-const (
-	EventAnomaly EventKind = iota
-	EventSelfHeal
-)
-
-func (k EventKind) String() string {
-	switch k {
-	case EventAnomaly:
-		return "anomaly"
-	case EventSelfHeal:
-		return "self-heal"
-	default:
-		return "unknown"
-	}
-}
-
-// Event is what the monitor publishes on its Events channel.
-type Event struct {
-	Kind    EventKind
-	Message string
-	When    time.Time
-}
 
 // Monitor transitions healthy -> degraded on TriggerAnomaly and
 // degraded -> self-healed automatically after recoverAfter.
 type Monitor struct {
-	Events chan Event
+	events chan ports.HealthEvent
 
 	recoverAfter time.Duration
 	now          func() time.Time
 
 	mu    sync.Mutex
-	state State
+	state ports.HealthState
 }
 
-// New constructs a Monitor in StateHealthy. recoverAfter is how long
+// New constructs a Monitor in ports.HealthHealthy. recoverAfter is how long
 // the degraded state lasts before the automatic self-heal fires.
 func New(recoverAfter time.Duration) *Monitor {
 	return &Monitor{
-		Events:       make(chan Event, 8),
+		events:       make(chan ports.HealthEvent, 8),
 		recoverAfter: recoverAfter,
 		now:          time.Now,
-		state:        StateHealthy,
+		state:        ports.HealthHealthy,
 	}
 }
 
+var (
+	_ ports.EventSource    = (*Monitor)(nil)
+	_ ports.AnomalyTrigger = (*Monitor)(nil)
+)
+
+func (m *Monitor) Name() string { return "sim" }
+
+// Run has no background work: the simulator is driven entirely by
+// TriggerAnomaly. It blocks until ctx is done to satisfy EventSource.
+func (m *Monitor) Run(ctx context.Context) error {
+	<-ctx.Done()
+	return nil
+}
+
+// Events is the stream of health transitions.
+func (m *Monitor) Events() <-chan ports.HealthEvent { return m.events }
+
 // State returns the current state atomically.
-func (m *Monitor) State() State {
+func (m *Monitor) State() ports.HealthState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.state
@@ -95,15 +66,15 @@ func (m *Monitor) State() State {
 // recoverAfter. If already degraded, the call is ignored.
 func (m *Monitor) TriggerAnomaly(ctx context.Context, message string) {
 	m.mu.Lock()
-	if m.state == StateDegraded {
+	if m.state == ports.HealthDegraded {
 		m.mu.Unlock()
 		log.Printf("[monitor] anomaly ignored, already degraded")
 		return
 	}
-	m.state = StateDegraded
+	m.state = ports.HealthDegraded
 	m.mu.Unlock()
 
-	m.emit(Event{Kind: EventAnomaly, Message: message, When: m.now()})
+	m.emit(ports.HealthEvent{Kind: ports.HealthAnomaly, Message: message, When: m.now()})
 
 	go func() {
 		timer := time.NewTimer(m.recoverAfter)
@@ -119,18 +90,18 @@ func (m *Monitor) TriggerAnomaly(ctx context.Context, message string) {
 
 func (m *Monitor) selfHeal() {
 	m.mu.Lock()
-	if m.state != StateDegraded {
+	if m.state != ports.HealthDegraded {
 		m.mu.Unlock()
 		return
 	}
-	m.state = StateSelfHealed
+	m.state = ports.HealthSelfHealed
 	m.mu.Unlock()
-	m.emit(Event{Kind: EventSelfHeal, Message: "pipeline self-healed, playback stable", When: m.now()})
+	m.emit(ports.HealthEvent{Kind: ports.HealthRecovered, Message: "pipeline self-healed, playback stable", When: m.now()})
 }
 
-func (m *Monitor) emit(e Event) {
+func (m *Monitor) emit(e ports.HealthEvent) {
 	select {
-	case m.Events <- e:
+	case m.events <- e:
 	default:
 		log.Printf("[monitor] event channel full, dropping %s", e.Kind)
 	}

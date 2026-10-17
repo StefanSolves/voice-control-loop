@@ -3,7 +3,7 @@ package tools
 import (
 	"log"
 
-	"google.golang.org/genai"
+	"voice-control-loop/internal/ports"
 
 	"voice-control-loop/internal/core"
 )
@@ -20,20 +20,20 @@ type StatusTool struct {
 	Store *core.StatusStore
 }
 
-// Declaration returns the FunctionDeclaration advertised to Gemini Live.
-func (t StatusTool) Declaration() *genai.FunctionDeclaration {
-	return &genai.FunctionDeclaration{
+// Spec returns the provider-neutral declaration advertised to the brain.
+func (t StatusTool) Spec() ports.ToolSpec {
+	return ports.ToolSpec{
 		Name: "setStatus",
 		Description: "Set the current operational status label. Call this when the user " +
 			"has clearly asked for the status to change (for example 'standby', 'live', " +
 			"'incident'). The user must still confirm by addressing Atlas by name before " +
 			"the action takes effect. The new state becomes the authoritative value for " +
 			"the dashboard and for getStreamStats until the next monitor event.",
-		Parameters: &genai.Schema{
-			Type: genai.TypeObject,
-			Properties: map[string]*genai.Schema{
+		Parameters: &ports.Schema{
+			Type: ports.TypeObject,
+			Properties: map[string]*ports.Schema{
 				"state": {
-					Type:        genai.TypeString,
+					Type:        ports.TypeString,
 					Description: "Short status label such as 'standby', 'live', or 'incident'.",
 				},
 			},

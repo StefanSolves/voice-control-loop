@@ -6,6 +6,8 @@ package dashboard
 import (
 	"sync"
 	"time"
+
+	"voice-control-loop/internal/ports"
 )
 
 // Event is the single envelope sent over SSE. The Kind field is the
@@ -82,4 +84,28 @@ func (h *Hub) SubscriberCount() int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.subs)
+}
+
+var _ ports.Notifier = (*Hub)(nil)
+
+// Notify makes the hub a Notifier adapter: each domain notification is
+// mapped onto the SSE envelope and broadcast. Notification kinds share
+// their string values with the wire discriminators, so the browser
+// client is unchanged. Raw health notifications are for in-process
+// observers only and are not sent to the browser.
+func (h *Hub) Notify(n ports.Notification) {
+	if n.Kind == ports.NoteHealth {
+		return
+	}
+	h.Publish(Event{
+		Kind:    string(n.Kind),
+		State:   n.State,
+		Source:  n.Source,
+		Level:   n.Level,
+		Tool:    n.Tool,
+		Args:    n.Args,
+		Text:    n.Text,
+		Message: n.Message,
+		TS:      n.When,
+	})
 }

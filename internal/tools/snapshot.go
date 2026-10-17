@@ -3,7 +3,7 @@ package tools
 import (
 	"log"
 
-	"google.golang.org/genai"
+	"voice-control-loop/internal/ports"
 )
 
 // SnapshotTool is a placeholder incident-capture tool. In a real system
@@ -14,16 +14,16 @@ import (
 // saying so by name.
 type SnapshotTool struct{}
 
-func (SnapshotTool) Declaration() *genai.FunctionDeclaration {
-	return &genai.FunctionDeclaration{
+func (SnapshotTool) Spec() ports.ToolSpec {
+	return ports.ToolSpec{
 		Name: "snapshotIncident",
 		Description: "Capture a snapshot of the current incident for the postmortem. " +
 			"Call this when the operator asks to record what just happened after a " +
 			"stream event. The user must still confirm by addressing Atlas by name " +
 			"before the action takes effect.",
-		Parameters: &genai.Schema{
-			Type:       genai.TypeObject,
-			Properties: map[string]*genai.Schema{},
+		Parameters: &ports.Schema{
+			Type:       ports.TypeObject,
+			Properties: map[string]*ports.Schema{},
 		},
 	}
 }

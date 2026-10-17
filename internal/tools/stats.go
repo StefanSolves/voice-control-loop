@@ -4,7 +4,7 @@ import (
 	"log"
 	"time"
 
-	"google.golang.org/genai"
+	"voice-control-loop/internal/ports"
 
 	"voice-control-loop/internal/stats"
 )
@@ -17,16 +17,16 @@ type StatsTool struct {
 	Stats *stats.Stats
 }
 
-func (t StatsTool) Declaration() *genai.FunctionDeclaration {
-	return &genai.FunctionDeclaration{
+func (t StatsTool) Spec() ports.ToolSpec {
+	return ports.ToolSpec{
 		Name: "getStreamStats",
 		Description: "Return the current stream statistics: state, uptime in seconds, " +
 			"segments served since start, total incident count, and the time of the " +
 			"last incident. Call this whenever you need real numbers for a status " +
 			"update. Never invent these figures.",
-		Parameters: &genai.Schema{
-			Type:       genai.TypeObject,
-			Properties: map[string]*genai.Schema{},
+		Parameters: &ports.Schema{
+			Type:       ports.TypeObject,
+			Properties: map[string]*ports.Schema{},
 		},
 	}
 }

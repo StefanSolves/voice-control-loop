@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"voice-control-loop/internal/monitor"
+	"voice-control-loop/internal/ports"
 )
 
 type clock struct {
@@ -105,7 +105,7 @@ func TestRecordAnomalyBumpsIncidentAndTimestamp(t *testing.T) {
 	s := newWithClock(constState(StateHealthy), c)
 
 	first := c.t
-	s.RecordEvent(monitor.Event{Kind: monitor.EventAnomaly, When: first})
+	s.RecordEvent(ports.HealthEvent{Kind: ports.HealthAnomaly, When: first})
 
 	snap := s.Snapshot()
 	if snap.IncidentCount != 1 {
@@ -117,7 +117,7 @@ func TestRecordAnomalyBumpsIncidentAndTimestamp(t *testing.T) {
 
 	c.advance(30 * time.Second)
 	second := c.t
-	s.RecordEvent(monitor.Event{Kind: monitor.EventAnomaly, When: second})
+	s.RecordEvent(ports.HealthEvent{Kind: ports.HealthAnomaly, When: second})
 
 	snap = s.Snapshot()
 	if snap.IncidentCount != 2 {
@@ -132,7 +132,7 @@ func TestRecordAnomalyWithZeroTimeFallsBackToClock(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)}
 	s := newWithClock(constState(StateHealthy), c)
 
-	s.RecordEvent(monitor.Event{Kind: monitor.EventAnomaly}) // When zero
+	s.RecordEvent(ports.HealthEvent{Kind: ports.HealthAnomaly}) // When zero
 
 	snap := s.Snapshot()
 	if snap.LastIncidentAt == nil {
@@ -147,7 +147,7 @@ func TestRecordSelfHealIsNoOp(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)}
 	s := newWithClock(constState(StateHealthy), c)
 
-	s.RecordEvent(monitor.Event{Kind: monitor.EventSelfHeal, When: c.t})
+	s.RecordEvent(ports.HealthEvent{Kind: ports.HealthRecovered, When: c.t})
 
 	snap := s.Snapshot()
 	if snap.IncidentCount != 0 {
@@ -162,7 +162,7 @@ func TestSnapshotReturnsDefensiveCopyOfLastIncident(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)}
 	s := newWithClock(constState(StateHealthy), c)
 
-	s.RecordEvent(monitor.Event{Kind: monitor.EventAnomaly, When: c.t})
+	s.RecordEvent(ports.HealthEvent{Kind: ports.HealthAnomaly, When: c.t})
 
 	snap := s.Snapshot()
 	if snap.LastIncidentAt == nil {

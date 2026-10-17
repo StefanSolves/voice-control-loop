@@ -11,11 +11,13 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"voice-control-loop/internal/ports"
 )
 
 // PacerMonitor is a real stream-health monitor that subscribes to the
 // hls-orchestrator pacer SSE feed (GET {streamURL}/api/pacer/events)
-// and emits the same Event shape (EventAnomaly / EventSelfHeal) that
+// and emits the same ports.HealthEvent shape (anomaly / recovered) that
 // the simulated Monitor emits. Downstream code (stats, gate, dashboard)
 // does not know which source is attached.
 //
@@ -28,10 +30,7 @@ import (
 // SelfHealed. This mirrors the simulated monitor's auto-recovery
 // semantics so downstream behaviour is identical.
 type PacerMonitor struct {
-	// Events is the public channel of health transitions. Matches the
-	// simulated Monitor's public API so callers can treat either source
-	// as source == channel of monitor.Event.
-	Events chan Event
+	events chan ports.HealthEvent
 
 	streamURL     string
 	quietDuration time.Duration
@@ -41,7 +40,7 @@ type PacerMonitor struct {
 	now func() time.Time
 
 	mu         sync.Mutex
-	state      State
+	state      ports.HealthState
 	quietTimer *time.Timer
 	quietGen   int
 }
@@ -55,7 +54,7 @@ func NewPacer(streamURL string, quietDuration time.Duration) *PacerMonitor {
 		quietDuration = 2 * time.Second
 	}
 	return &PacerMonitor{
-		Events:        make(chan Event, 16),
+		events:        make(chan ports.HealthEvent, 16),
 		streamURL:     strings.TrimRight(streamURL, "/"),
 		quietDuration: quietDuration,
 		retryBackoff:  2 * time.Second,
@@ -63,14 +62,14 @@ func NewPacer(streamURL string, quietDuration time.Duration) *PacerMonitor {
 		// cancellation.
 		httpClient: &http.Client{},
 		now:        time.Now,
-		state:      StateHealthy,
+		state:      ports.HealthHealthy,
 	}
 }
 
 // State returns the current state atomically. Matches the simulated
 // Monitor's method so stats and other callers can treat sources
 // interchangeably.
-func (p *PacerMonitor) State() State {
+func (p *PacerMonitor) State() ports.HealthState {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.state
@@ -88,24 +87,34 @@ func (p *PacerMonitor) TriggerAnomaly(_ context.Context, message string) {
 	p.handleAnomaly(message)
 }
 
+var (
+	_ ports.EventSource    = (*PacerMonitor)(nil)
+	_ ports.AnomalyTrigger = (*PacerMonitor)(nil)
+)
+
+func (p *PacerMonitor) Name() string { return "pacer" }
+
+// Events is the stream of health transitions.
+func (p *PacerMonitor) Events() <-chan ports.HealthEvent { return p.events }
+
 // Run blocks until ctx is cancelled, consuming the pacer SSE feed and
-// retrying on connection drops.
-func (p *PacerMonitor) Run(ctx context.Context) {
+// retrying on connection drops. It always returns nil.
+func (p *PacerMonitor) Run(ctx context.Context) error {
 	for {
 		if err := p.streamOnce(ctx); err != nil {
 			if ctx.Err() != nil {
-				return
+				return nil
 			}
 			log.Printf("[pacer-monitor] stream dropped: %v; retrying in %s", err, p.retryBackoff)
 		} else if ctx.Err() != nil {
-			return
+			return nil
 		} else {
 			log.Printf("[pacer-monitor] stream closed by server; retrying in %s", p.retryBackoff)
 		}
 
 		select {
 		case <-ctx.Done():
-			return
+			return nil
 		case <-time.After(p.retryBackoff):
 		}
 	}
@@ -227,9 +236,9 @@ func (p *PacerMonitor) handleFrame(payload string) {
 func (p *PacerMonitor) handleAnomaly(message string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if p.state != StateDegraded {
-		p.state = StateDegraded
-		p.emit(Event{Kind: EventAnomaly, Message: message, When: p.now()})
+	if p.state != ports.HealthDegraded {
+		p.state = ports.HealthDegraded
+		p.emit(ports.HealthEvent{Kind: ports.HealthAnomaly, Message: message, When: p.now()})
 	}
 
 	p.quietGen++
@@ -248,20 +257,20 @@ func (p *PacerMonitor) quietTimerFired(gen int) {
 	if gen != p.quietGen {
 		return
 	}
-	if p.state != StateDegraded {
+	if p.state != ports.HealthDegraded {
 		return
 	}
-	p.state = StateSelfHealed
-	p.emit(Event{
-		Kind:    EventSelfHeal,
+	p.state = ports.HealthSelfHealed
+	p.emit(ports.HealthEvent{
+		Kind:    ports.HealthRecovered,
 		Message: "pipeline stable; no new anomalies within quiet window",
 		When:    p.now(),
 	})
 }
 
-func (p *PacerMonitor) emit(e Event) {
+func (p *PacerMonitor) emit(e ports.HealthEvent) {
 	select {
-	case p.Events <- e:
+	case p.events <- e:
 	default:
 		log.Printf("[pacer-monitor] events channel full, dropping %s", e.Kind)
 	}

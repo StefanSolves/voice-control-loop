@@ -13,7 +13,7 @@ func TestStatusToolRequiresConfirmation(t *testing.T) {
 }
 
 func TestStatusToolDeclarationBasics(t *testing.T) {
-	d := StatusTool{}.Declaration()
+	d := StatusTool{}.Spec()
 	if d.Name != "setStatus" {
 		t.Errorf("want name=setStatus, got %q", d.Name)
 	}

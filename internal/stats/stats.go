@@ -16,13 +16,13 @@ import (
 	"sync"
 	"time"
 
-	"voice-control-loop/internal/monitor"
+	"voice-control-loop/internal/ports"
 )
 
 // StateHealthy is the one magic state string the segments-served
 // ticker increments on. Any other value stops the counter until the
 // state returns to healthy.
-const StateHealthy = "healthy"
+const StateHealthy = "healthy" // == ports.HealthHealthy.String()
 
 // Snapshot is a point-in-time view of the stats counters. All fields
 // are exported so the stats tool can marshal them directly.
@@ -111,8 +111,8 @@ func (s *Stats) tickOnce() {
 // RecordEvent updates the incident counters when an anomaly fires.
 // Self-heal events are ignored (they are tracked by state transitions,
 // not by the incident counter).
-func (s *Stats) RecordEvent(e monitor.Event) {
-	if e.Kind != monitor.EventAnomaly {
+func (s *Stats) RecordEvent(e ports.HealthEvent) {
+	if e.Kind != ports.HealthAnomaly {
 		return
 	}
 	when := e.When
@@ -123,6 +123,16 @@ func (s *Stats) RecordEvent(e monitor.Event) {
 	s.incidentCount++
 	s.lastIncidentAt = &when
 	s.mu.Unlock()
+}
+
+var _ ports.Notifier = (*Stats)(nil)
+
+// Notify lets Stats observe the core as a Notifier: every raw health
+// notification is recorded, everything else is ignored.
+func (s *Stats) Notify(n ports.Notification) {
+	if n.Kind == ports.NoteHealth && n.Health != nil {
+		s.RecordEvent(*n.Health)
+	}
 }
 
 // Snapshot returns a copy of the current counters. The returned

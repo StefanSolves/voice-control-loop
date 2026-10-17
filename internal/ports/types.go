@@ -2,6 +2,29 @@ package ports
 
 import "time"
 
+// HealthState is the externally observable health of whatever an
+// EventSource watches.
+type HealthState int
+
+const (
+	HealthHealthy HealthState = iota
+	HealthDegraded
+	HealthSelfHealed
+)
+
+func (s HealthState) String() string {
+	switch s {
+	case HealthHealthy:
+		return "healthy"
+	case HealthDegraded:
+		return "degraded"
+	case HealthSelfHealed:
+		return "self-healed"
+	default:
+		return "unknown"
+	}
+}
+
 // HealthKind distinguishes anomaly notifications from recovery
 // notifications.
 type HealthKind int

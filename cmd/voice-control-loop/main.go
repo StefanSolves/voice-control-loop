@@ -13,31 +13,17 @@ import (
 	"syscall"
 	"time"
 
-	"voice-control-loop/internal/agent"
+	"voice-control-loop/internal/adapters/gemini"
 	"voice-control-loop/internal/audio"
 	"voice-control-loop/internal/core"
 	"voice-control-loop/internal/dashboard"
 	"voice-control-loop/internal/ingest"
 	"voice-control-loop/internal/mic"
 	"voice-control-loop/internal/monitor"
+	"voice-control-loop/internal/ports"
 	"voice-control-loop/internal/stats"
 	"voice-control-loop/internal/tools"
 )
-
-// selfHealNarration is the exact prompt we inject when the simulated
-// pipeline self-heals. It tells Atlas to narrate the event to the
-// operator truthfully (he did not fix it, the pipeline did) and then
-// offer snapshotIncident as a follow-up.
-const selfHealNarration = "SYSTEM EVENT: stream segments arrived out of order; " +
-	"the pipeline self-healed and playback is stable. Tell the operator plainly " +
-	"what happened. Do NOT claim you fixed it. Then offer a follow-up and, if " +
-	"they confirm, call snapshotIncident."
-
-// heartbeatPrompt tells Atlas to issue a brief status update. The
-// actual framing (call getStreamStats, never invent numbers, stay
-// brief if nothing changed) lives in the system instruction, so this
-// prompt stays short.
-const heartbeatPrompt = "QUIET HEARTBEAT. Give the operator a brief status update."
 
 const monitorRecoverAfter = 2 * time.Second
 
@@ -48,27 +34,20 @@ const monitorRecoverAfter = 2 * time.Second
 // events; incident counts remain exact.
 const segmentTickEvery = time.Second
 
-// heartbeatQuietThreshold is how long the system must have been idle
-// before the periodic heartbeat is allowed to fire. Any user utterance,
-// Atlas utterance, tool run, monitor event, or pending proposal within
-// this window suppresses the next heartbeat tick.
-const heartbeatQuietThreshold = 15 * time.Second
-
-// wakeWindowDuration is how long "active conversation" lasts after
-// the operator addresses Atlas by name. Within this window follow-ups
-// and confirmations are accepted without repeating the name. Any
-// exchange refreshes the window.
-const wakeWindowDuration = 25 * time.Second
-
-// monitorSource is what main.go needs from either monitor
-// implementation. Both *monitor.Monitor (simulated) and
-// *monitor.PacerMonitor (real) satisfy it structurally.
-type monitorSource interface {
-	State() monitor.State
-	TriggerAnomaly(ctx context.Context, message string)
+// eventSource is what main needs from either monitor: an EventSource
+// that also accepts injected anomalies (keyboard, dashboard button).
+type eventSource interface {
+	ports.EventSource
+	ports.AnomalyTrigger
 }
 
 func main() {
+	if err := run(); err != nil {
+		log.Fatal(err)
+	}
+}
+
+func run() error {
 	dashAddr := flag.String("dash", ":8081", "HTTP address for the dashboard")
 	heartbeatInterval := flag.Duration("heartbeat", 30*time.Second,
 		"interval between Atlas status heartbeats; 0 disables")
@@ -85,13 +64,13 @@ func main() {
 	flag.Parse()
 
 	if os.Getenv("GEMINI_API_KEY") == "" && os.Getenv("GOOGLE_API_KEY") == "" {
-		log.Fatal("GEMINI_API_KEY is not set. Copy .env.example to .env and fill it in, or export it in your shell.")
+		return errors.New("GEMINI_API_KEY is not set. Copy .env.example to .env and fill it in, or export it in your shell.")
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
-	log.Printf("voice-control-loop Phase 3-live step A (optional RTMP ingest) starting")
+	log.Printf("voice-control-loop starting")
 	log.Printf("tip: wear headphones. open-air mic+speaker will feed back.")
 
 	hub := dashboard.NewHub()
@@ -102,7 +81,7 @@ func main() {
 	if *ingestEnabled {
 		dir, err := os.MkdirTemp("", "vcl-hls-")
 		if err != nil {
-			log.Fatalf("ingest tmpdir: %v", err)
+			return fmt.Errorf("ingest tmpdir: %w", err)
 		}
 		streamDir = dir
 		defer os.RemoveAll(dir)
@@ -113,7 +92,7 @@ func main() {
 			AppName:   "live",
 		})
 		if err != nil {
-			log.Fatalf("ingest: %v", err)
+			return fmt.Errorf("ingest: %w", err)
 		}
 		go func() {
 			if err := sup.Run(ctx); err != nil && err != context.Canceled {
@@ -123,50 +102,25 @@ func main() {
 		printOBSSetup(*rtmpAddr, *dashAddr)
 	}
 
-	// Pick the stream-health source. Both implementations publish the
-	// same Event shape so the watcher, stats, gate, and dashboard are
-	// agnostic to which one is attached.
-	mon, monEvents, sourceLabel, err := buildMonitorSource(ctx, *source, *streamURL)
+	src, sourceLabel, err := buildEventSource(*source, *streamURL)
 	if err != nil {
-		log.Fatalf("source: %v", err)
+		return fmt.Errorf("source: %w", err)
 	}
 	log.Printf("[source] %s", sourceLabel)
 
-	// Single authoritative stream-state store. Both the monitor's
-	// transitions and the operator's setStatus write here; the stats
-	// tool and the dashboard tile read here. This is the fix for the
-	// setStatus-is-a-no-op bug: operator overrides now actually land.
-	store := core.NewStatusStore("healthy")
-
-	// Dashboard subscriber: every store change becomes a status event
-	// on the hub, so the tile and getStreamStats stay in sync.
-	store.Subscribe(func(snap core.StatusSnapshot) {
-		hub.Publish(dashboard.Event{
-			Kind:    "status",
-			State:   snap.State,
-			Message: statusDetail(snap),
-		})
-		if snap.Source == "operator" {
-			hub.Publish(dashboard.Event{
-				Kind:    "event",
-				Source:  "state",
-				Level:   "info",
-				Message: fmt.Sprintf("operator override: state=%q", snap.State),
-			})
-		}
-	})
+	// Single authoritative state store, shared by the core (health
+	// transitions) and setStatus (operator overrides).
+	store := core.NewStatusStore(ports.HealthHealthy.String())
 
 	// Stats layer tracks longitudinal counters (uptime, segments
-	// served, incident count) that outlive any single state transition.
-	// StateFn reads from the shared store so operator overrides surface
-	// in getStreamStats immediately.
+	// served, incident count). It observes health events as a Notifier.
 	st := stats.New(stats.Options{
 		StateFn:   func() string { return store.Get().State },
 		TickEvery: segmentTickEvery,
 	})
 	go st.Run(ctx)
 
-	sess, err := agent.Connect(ctx, []agent.Tool{
+	registry := core.NewRegistry(
 		tools.StatusTool{Store: store},
 		tools.SnapshotTool{},
 		tools.StatsTool{Stats: st},
@@ -174,25 +128,9 @@ func main() {
 			log.Printf("[shutdown] voice-initiated shutdown; cancelling root context")
 			cancel()
 		}},
-	})
-	if err != nil {
-		log.Fatalf("live connect: %v", err)
-	}
-	defer func() {
-		if err := sess.Close(); err != nil {
-			log.Printf("live close: %v", err)
-		}
-	}()
+	)
 
-	_, micOut, err := audio.StartCapture(ctx)
-	if err != nil {
-		log.Fatalf("mic: %v", err)
-	}
-
-	player, spkIn, err := audio.StartPlayback(ctx)
-	if err != nil {
-		log.Fatalf("speaker: %v", err)
-	}
+	notifier := core.MultiNotifier{hub, st}
 
 	// Audio isolation gate for on-stage demos: PTT + half-duplex.
 	micMode := mic.ModePTT
@@ -207,11 +145,7 @@ func main() {
 				stateStr = "open"
 			}
 			log.Printf("[mic] %s (%s)", stateStr, reason)
-			hub.Publish(dashboard.Event{
-				Kind:    "mic-state",
-				State:   stateStr,
-				Message: reason,
-			})
+			notifier.Notify(ports.Notification{Kind: ports.NoteMicState, State: stateStr, Message: reason})
 		},
 	})
 	if micMode == mic.ModePTT {
@@ -220,155 +154,34 @@ func main() {
 		log.Printf("[mic] push-to-talk DISABLED; mic always open (half-duplex still suppresses while Atlas speaks).")
 	}
 
-	// Mic frames -> Gemini Live sender channel, with the gate deciding
-	// which frames to forward. Dropped frames are silently discarded;
-	// logging each would be 50 lines/sec of noise.
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case chunk, ok := <-micOut:
-				if !ok {
-					return
-				}
-				if !micGate.ShouldForward() {
-					continue
-				}
-				select {
-				case sess.MicIn <- chunk:
-				case <-ctx.Done():
-					return
-				}
-			}
-		}
-	}()
-
-	// Gemini Live model audio -> speaker channel. Every outbound chunk
-	// also refreshes the half-duplex suppression window so Atlas's own
-	// voice bleeding through the room speaker cannot self-interrupt.
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case chunk, ok := <-sess.SpkOut:
-				if !ok {
-					return
-				}
-				micGate.NotifyAtlasSpoke()
-				select {
-				case spkIn <- chunk:
-				case <-ctx.Done():
-					return
-				}
-			}
-		}
-	}()
-
-	// Model interrupted -> drop queued speaker audio.
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case <-sess.Interrupted:
-				player.Flush()
-			}
-		}
-	}()
-
-	// Activity tracker + wake-then-converse window. The tracker is
-	// pinged by the gate on every user utterance and transition, by
-	// the AtlasTranscripts goroutine on every Atlas utterance, and by
-	// the watcher on every monitor event. The heartbeat loop checks
-	// it before injecting a prompt. The wake window gates engagement
-	// so the operator does not have to say "Atlas" every sentence.
-	tracker := core.NewTracker()
-	wake := core.NewWakeWindow(wakeWindowDuration)
-
-	// Atlas transcripts -> hub ("atlas-said"). Also refresh the wake
-	// window (Atlas speaking counts as an exchange) and touch the
-	// activity tracker so the heartbeat defers if Atlas is still
-	// talking.
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case text, ok := <-sess.AtlasTranscripts:
-				if !ok {
-					return
-				}
-				hub.Publish(dashboard.Event{Kind: "atlas-said", Text: text})
-				tracker.Touch()
-				if wake.Active() {
-					wake.Refresh()
-				}
-			}
-		}
-	}()
-
-	// Human-in-the-loop confirm gate for all tool calls, with
-	// observer hooks that mirror the state machine to the dashboard.
-	gate := &agent.Gate{
-		Session: sess,
-		OnEvent: func(e agent.GateEvent) { publishGateEvent(hub, e) },
-		OnUtterance: func(text string) {
-			hub.Publish(dashboard.Event{
-				Kind:    "event",
-				Source:  "user",
-				Level:   "info",
-				Message: "you said: " + text,
-			})
-		},
-		Wake:        wake,
-		Activity:    tracker,
-		GraceWindow: 3 * time.Second,
+	_, micOut, err := audio.StartCapture(ctx)
+	if err != nil {
+		return fmt.Errorf("mic: %w", err)
 	}
-	go gate.Run(ctx)
+	player, spkIn, err := audio.StartPlayback(ctx)
+	if err != nil {
+		return fmt.Errorf("speaker: %w", err)
+	}
+	voiceIn := newMicInput(ctx, micOut, micGate)
+	speaker := &speakerSink{ctx: ctx, player: player, in: spkIn, gate: micGate}
 
-	// Watcher: on self-heal, inject the narration prompt so Atlas
-	// speaks proactively. Record anomalies in the stats layer. Forward
-	// every event to the dashboard hub. The event channel is picked
-	// from whichever source (sim or real) was selected above.
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case e, ok := <-monEvents:
-				if !ok {
-					return
-				}
-				st.RecordEvent(e)
-				publishMonitorEvent(hub, e)
-				// Write to the shared store so the tile and
-				// getStreamStats update in lockstep with the log line.
-				if newState, ok := stateFromEvent(e); ok {
-					store.Set(newState, "monitor", e.Message)
-				}
-				// Monitor events count as activity so the heartbeat
-				// defers if Atlas is about to narrate the recovery.
-				tracker.Touch()
-				if e.Kind == monitor.EventSelfHeal {
-					if err := sess.SendText(selfHealNarration); err != nil {
-						log.Printf("[watcher] send text: %v", err)
-						hub.Publish(dashboard.Event{Kind: "event", Source: "system", Level: "error",
-							Message: "send text: " + err.Error()})
-					} else {
-						hub.Publish(dashboard.Event{Kind: "event", Source: "system", Level: "info",
-							Message: "injected self-heal narration prompt"})
-					}
-				}
-			}
-		}
-	}()
+	agent := core.New(core.Config{
+		Provider:          gemini.New(gemini.Options{}),
+		Tools:             registry,
+		Sources:           []ports.EventSource{src},
+		Inputs:            []ports.OperatorInput{voiceIn},
+		Notifier:          notifier,
+		Audio:             speaker,
+		Store:             store,
+		SystemInstruction: systemInstruction,
+		Prompts:           prompts,
+		HeartbeatEvery:    *heartbeatInterval,
+	})
 
 	// Dashboard HTTP server.
 	dash := &dashboard.Server{
 		Hub:        hub,
-		Trigger:    mon,
+		Trigger:    src,
 		Mic:        micGate,
 		Addr:       *dashAddr,
 		StreamDir:  streamDir,
@@ -381,22 +194,9 @@ func main() {
 		}
 	}()
 
-	// Initial status event so the dashboard shows "healthy" immediately.
-	// Routing it through the store makes the subscriber above fire,
-	// which keeps the publish path uniform.
-	store.Set("healthy", "initial", "steady")
-	hub.Publish(dashboard.Event{Kind: "event", Source: "system", Level: "info",
-		Message: "voice-control-loop ready"})
-
-	// Periodic heartbeat: inject a status-update prompt. The system
-	// instruction tells Atlas to call getStreamStats first and keep
-	// the reply short. The ticker checks the activity tracker before
-	// each tick and defers if the operator is still mid-conversation
-	// or there is a pending proposal.
 	if *heartbeatInterval > 0 {
-		go runHeartbeat(ctx, *heartbeatInterval, sess, hub, tracker)
 		log.Printf("[heartbeat] enabled, every %s (suppressed if <%s idle or proposal pending)",
-			*heartbeatInterval, heartbeatQuietThreshold)
+			*heartbeatInterval, core.DefaultHeartbeatQuiet)
 	} else {
 		log.Printf("[heartbeat] disabled (-heartbeat 0)")
 	}
@@ -407,13 +207,69 @@ func main() {
 		log.Printf("[keys] terminal raw mode unavailable (%v); keypress trigger disabled, Ctrl-C still works", err)
 	} else {
 		defer restoreTerm()
-		go watchKeys(ctx, cancel, mon, micGate)
+		go watchKeys(ctx, cancel, src, micGate)
 	}
 
 	log.Printf("ready: 'm' toggles mic (PTT), 'b' simulates anomaly. dashboard at http://localhost%s. 'q' or Ctrl-C to quit.", *dashAddr)
-	<-ctx.Done()
+	if err := agent.Run(ctx); err != nil {
+		return err
+	}
 	log.Printf("shutting down")
+	return nil
 }
+
+// micInput bridges the malgo capture channel to the OperatorInput port,
+// dropping frames the mic gate does not forward.
+type micInput struct{ out chan ports.OperatorCommand }
+
+func newMicInput(ctx context.Context, frames <-chan []byte, gate *mic.Gate) *micInput {
+	m := &micInput{out: make(chan ports.OperatorCommand, 16)}
+	go func() {
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case chunk, ok := <-frames:
+				if !ok {
+					return
+				}
+				if !gate.ShouldForward() {
+					continue
+				}
+				select {
+				case m.out <- ports.OperatorCommand{Kind: ports.CommandAudio, Audio: chunk}:
+				case <-ctx.Done():
+					return
+				}
+			}
+		}
+	}()
+	return m
+}
+
+func (m *micInput) Name() string                           { return "voice" }
+func (m *micInput) Commands() <-chan ports.OperatorCommand { return m.out }
+
+// speakerSink bridges the AudioSink port to malgo playback. Every chunk
+// refreshes the half-duplex window so Atlas cannot self-interrupt.
+type speakerSink struct {
+	ctx    context.Context
+	player *audio.Playback
+	in     chan<- []byte
+	gate   *mic.Gate
+}
+
+func (s *speakerSink) PlayAudio(pcm []byte) error {
+	s.gate.NotifyAtlasSpoke()
+	select {
+	case s.in <- pcm:
+		return nil
+	case <-s.ctx.Done():
+		return s.ctx.Err()
+	}
+}
+
+func (s *speakerSink) FlushAudio() { s.player.Flush() }
 
 // printOBSSetup logs the exact OBS stream settings to use when ingest
 // is enabled. Printed once at startup so it's visible without needing
@@ -441,176 +297,20 @@ func splitHostPort(addr string) (host, port string) {
 	return addr[:i], addr[i+1:]
 }
 
-// runHeartbeat ticks every interval and injects a brief
-// status-update prompt so Atlas calls getStreamStats and gives the
-// operator a one-line update. Logic for the format lives in the system
-// instruction, so this stays short.
-//
-// Each tick checks the activity tracker: if the operator spoke, Atlas
-// spoke, a tool ran, a monitor event fired, or a proposal is pending
-// within the quiet threshold, the heartbeat is deferred to the next
-// tick. This prevents cutting off active conversation.
-func runHeartbeat(ctx context.Context, interval time.Duration, sess *agent.Session, hub *dashboard.Hub, tracker *core.Tracker) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-ticker.C:
-			if tracker.ShouldSuppressHeartbeat(heartbeatQuietThreshold) {
-				reason := fmt.Sprintf("idle=%s", tracker.IdleFor().Round(time.Second))
-				if tracker.ProposalPending() {
-					reason = "proposal pending"
-				}
-				log.Printf("[heartbeat] deferred (%s)", reason)
-				hub.Publish(dashboard.Event{Kind: "event", Source: "system", Level: "info",
-					Message: "heartbeat deferred: " + reason})
-				continue
-			}
-			if err := sess.SendText(heartbeatPrompt); err != nil {
-				log.Printf("[heartbeat] send text: %v", err)
-				hub.Publish(dashboard.Event{Kind: "event", Source: "system", Level: "error",
-					Message: "heartbeat send failed: " + err.Error()})
-				continue
-			}
-			tracker.Touch()
-			log.Printf("[heartbeat] injected status-update prompt")
-			hub.Publish(dashboard.Event{Kind: "event", Source: "system", Level: "info",
-				Message: "heartbeat: requested status update"})
-		}
-	}
-}
-
-// publishMonitorEvent emits the log-style event line for a monitor
-// transition. The status tile update is driven by the store subscriber
-// (via stateFromEvent + store.Set), so this handler no longer emits a
-// kind=status event itself.
-func publishMonitorEvent(hub *dashboard.Hub, e monitor.Event) {
-	switch e.Kind {
-	case monitor.EventAnomaly:
-		hub.Publish(dashboard.Event{Kind: "event", Source: "monitor", Level: "warn",
-			Message: "anomaly: " + e.Message})
-	case monitor.EventSelfHeal:
-		hub.Publish(dashboard.Event{Kind: "event", Source: "monitor", Level: "ok",
-			Message: "self-heal: " + e.Message})
-	}
-}
-
-// stateFromEvent maps a monitor transition to a state-store string.
-// Returns false for events that should not change state (future
-// EventKind values).
-func stateFromEvent(e monitor.Event) (string, bool) {
-	switch e.Kind {
-	case monitor.EventAnomaly:
-		return "degraded", true
-	case monitor.EventSelfHeal:
-		return "self-healed", true
-	}
-	return "", false
-}
-
-// statusDetail picks the subtitle text for a status event based on the
-// snapshot's source. Monitor-sourced events keep the anomaly detail;
-// operator-sourced events say so; the initial event uses "steady".
-func statusDetail(snap core.StatusSnapshot) string {
-	switch snap.Source {
-	case "operator":
-		return "set by operator"
-	case "monitor":
-		if snap.Detail != "" {
-			return snap.Detail
-		}
-		return ""
-	case "initial":
-		if snap.Detail != "" {
-			return snap.Detail
-		}
-		return "steady"
-	}
-	return snap.Detail
-}
-
-// buildMonitorSource constructs the sim or real stream-health monitor
-// based on the -source flag. Both expose an Events channel and satisfy
-// the monitorSource interface so downstream wiring is identical.
-func buildMonitorSource(ctx context.Context, source, streamURL string) (monitorSource, chan monitor.Event, string, error) {
+// buildEventSource constructs the sim or real stream-health source
+// based on the -source flag.
+func buildEventSource(source, streamURL string) (eventSource, string, error) {
 	switch source {
 	case "", "sim":
-		sm := monitor.New(monitorRecoverAfter)
-		return sm, sm.Events, "simulated monitor (sim); press 'b' or dashboard button to trigger an anomaly", nil
+		return monitor.New(monitorRecoverAfter),
+			"simulated monitor (sim); press 'b' or dashboard button to trigger an anomaly", nil
 	case "real":
 		if streamURL == "" {
-			return nil, nil, "", errors.New("-source=real requires -stream-url to be set")
+			return nil, "", errors.New("-source=real requires -stream-url to be set")
 		}
-		pm := monitor.NewPacer(streamURL, monitorRecoverAfter)
-		go pm.Run(ctx)
 		label := "real monitor (pacer SSE at " + streamURL + "/api/pacer/events); 'b' and dashboard button inject synthetic anomalies"
-		return pm, pm.Events, label, nil
+		return monitor.NewPacer(streamURL, monitorRecoverAfter), label, nil
 	default:
-		return nil, nil, "", fmt.Errorf("unknown source %q; want 'sim' or 'real'", source)
+		return nil, "", fmt.Errorf("unknown source %q; want 'sim' or 'real'", source)
 	}
-}
-
-// publishGateEvent translates an agent.GateEvent into one or more
-// dashboard events. It never changes gate behaviour.
-func publishGateEvent(hub *dashboard.Hub, e agent.GateEvent) {
-	switch e.Kind {
-	case agent.GateProposal:
-		hub.Publish(dashboard.Event{Kind: "atlas-proposed", Tool: e.Tool, Args: e.Args})
-		hub.Publish(dashboard.Event{Kind: "event", Source: "gate", Level: "info",
-			Message: fmt.Sprintf("proposal: %s%s | awaiting name + affirmative", e.Tool, argsString(e.Args))})
-	case agent.GateConfirmation:
-		hub.Publish(dashboard.Event{Kind: "event", Source: "gate", Level: "ok",
-			Message: fmt.Sprintf("confirmed %s: %q", e.Tool, e.Text)})
-	case agent.GateRejection:
-		hub.Publish(dashboard.Event{Kind: "event", Source: "gate", Level: "warn",
-			Message: fmt.Sprintf("rejected %s: %q", e.Tool, e.Text)})
-		hub.Publish(dashboard.Event{Kind: "atlas-cleared"})
-	case agent.GateSuperseded:
-		hub.Publish(dashboard.Event{Kind: "event", Source: "gate", Level: "info",
-			Message: fmt.Sprintf("superseded prior proposal: %s", e.Tool)})
-	case agent.GateToolOK:
-		verb := "executed"
-		if e.Immediate {
-			verb = "answered (read-only)"
-		}
-		hub.Publish(dashboard.Event{Kind: "event", Source: "tool", Level: "ok",
-			Message: fmt.Sprintf("%s %s: %s", e.Tool, verb, mapString(e.Result))})
-		if !e.Immediate {
-			hub.Publish(dashboard.Event{Kind: "atlas-cleared"})
-		}
-	case agent.GateToolError:
-		errMsg := ""
-		if e.Err != nil {
-			errMsg = e.Err.Error()
-		}
-		verb := "error"
-		if e.Immediate {
-			verb = "read-only error"
-		}
-		hub.Publish(dashboard.Event{Kind: "event", Source: "tool", Level: "error",
-			Message: fmt.Sprintf("%s %s: %s", e.Tool, verb, errMsg)})
-		if !e.Immediate {
-			hub.Publish(dashboard.Event{Kind: "atlas-cleared"})
-		}
-	}
-}
-
-func argsString(args map[string]any) string {
-	if len(args) == 0 {
-		return "()"
-	}
-	return "(" + mapString(args) + ")"
-}
-
-func mapString(m map[string]any) string {
-	if len(m) == 0 {
-		return "{}"
-	}
-	parts := make([]string, 0, len(m))
-	for k, v := range m {
-		parts = append(parts, fmt.Sprintf("%s=%v", k, v))
-	}
-	return "{" + strings.Join(parts, ", ") + "}"
 }

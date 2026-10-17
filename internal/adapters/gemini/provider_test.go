@@ -1,9 +1,11 @@
-package agent
+package gemini
 
 import (
 	"testing"
 
 	"google.golang.org/genai"
+
+	"voice-control-loop/internal/ports"
 )
 
 // decideFlushes is the pure classifier that replaces the ad-hoc
@@ -161,5 +163,44 @@ func TestDecideFlushes_RegressionYesNeverFlushed(t *testing.T) {
 	)
 	if !plan.input {
 		t.Fatal("step 2 (ModelTurn starts): MUST flush buffered input or operator's confirmation is lost")
+	}
+}
+
+func TestFunctionDeclarationsTranslatesNeutralSpecs(t *testing.T) {
+	decls := functionDeclarations([]ports.ToolSpec{
+		{
+			Name:        "setStatus",
+			Description: "set it",
+			Parameters: &ports.Schema{
+				Type: ports.TypeObject,
+				Properties: map[string]*ports.Schema{
+					"state": {Type: ports.TypeString, Description: "label"},
+				},
+				Required: []string{"state"},
+			},
+		},
+		{Name: "noParams"},
+	})
+	if len(decls) != 2 {
+		t.Fatalf("want 2 declarations, got %d", len(decls))
+	}
+	d := decls[0]
+	if d.Name != "setStatus" || d.Description != "set it" {
+		t.Errorf("name/description not carried: %+v", d)
+	}
+	if d.Parameters.Type != genai.TypeObject {
+		t.Errorf("object type not mapped: %v", d.Parameters.Type)
+	}
+	prop := d.Parameters.Properties["state"]
+	if prop == nil || prop.Type != genai.TypeString || prop.Description != "label" {
+		t.Errorf("property not mapped: %+v", prop)
+	}
+	if len(d.Parameters.Required) != 1 || d.Parameters.Required[0] != "state" {
+		t.Errorf("required not mapped: %v", d.Parameters.Required)
+	}
+	// A spec with no parameters still gets an empty object schema; the
+	// Live API rejects function declarations with nil parameters.
+	if p := decls[1].Parameters; p == nil || p.Type != genai.TypeObject {
+		t.Errorf("nil parameters should become an empty object schema, got %+v", p)
 	}
 }

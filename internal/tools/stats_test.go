@@ -4,7 +4,7 @@ import (
 	"testing"
 	"time"
 
-	"voice-control-loop/internal/monitor"
+	"voice-control-loop/internal/ports"
 	"voice-control-loop/internal/stats"
 )
 
@@ -19,7 +19,7 @@ func TestStatsToolIsReadOnly(t *testing.T) {
 
 func TestStatsToolDeclarationBasics(t *testing.T) {
 	tool := StatsTool{}
-	d := tool.Declaration()
+	d := tool.Spec()
 	if d.Name != "getStreamStats" {
 		t.Errorf("want name=getStreamStats, got %q", d.Name)
 	}
@@ -42,7 +42,7 @@ func TestStatsToolRunReturnsLiveFigures(t *testing.T) {
 
 	// Trigger an incident at a known time via the public RecordEvent path.
 	incidentAt := now.Add(10 * time.Second)
-	s.RecordEvent(monitor.Event{Kind: monitor.EventAnomaly, When: incidentAt})
+	s.RecordEvent(ports.HealthEvent{Kind: ports.HealthAnomaly, When: incidentAt})
 
 	// Advance the clock so uptime > 0.
 	clock = now.Add(45 * time.Second)

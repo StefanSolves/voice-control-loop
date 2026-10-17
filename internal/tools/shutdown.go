@@ -5,7 +5,7 @@ import (
 	"os"
 	"time"
 
-	"google.golang.org/genai"
+	"voice-control-loop/internal/ports"
 )
 
 // DefaultShutdownDelay gives Atlas enough time to speak a short
@@ -51,16 +51,16 @@ type ShutdownTool struct {
 	ExitGrace time.Duration
 }
 
-func (t ShutdownTool) Declaration() *genai.FunctionDeclaration {
-	return &genai.FunctionDeclaration{
+func (t ShutdownTool) Spec() ports.ToolSpec {
+	return ports.ToolSpec{
 		Name: "shutdown",
 		Description: "Request a graceful shutdown of the voice-control-loop process. " +
 			"Call this when the operator asks to shut down, stop the app, close it, " +
 			"or any similar end-the-session intent. The user must still confirm by " +
 			"addressing Atlas and affirming before the shutdown actually happens.",
-		Parameters: &genai.Schema{
-			Type:       genai.TypeObject,
-			Properties: map[string]*genai.Schema{},
+		Parameters: &ports.Schema{
+			Type:       ports.TypeObject,
+			Properties: map[string]*ports.Schema{},
 		},
 	}
 }

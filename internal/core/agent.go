@@ -117,7 +117,7 @@ func New(cfg Config) *Agent {
 		cfg.Tools = NewRegistry()
 	}
 	if cfg.Store == nil {
-		cfg.Store = NewStatusStore("healthy")
+		cfg.Store = NewStatusStore(ports.HealthHealthy.String())
 	}
 	if cfg.HeartbeatQuiet == 0 {
 		cfg.HeartbeatQuiet = DefaultHeartbeatQuiet
@@ -338,10 +338,10 @@ func (a *Agent) handleHealth(e ports.HealthEvent) {
 	case ports.HealthAnomaly:
 		a.lastAnomaly = e.Message
 		a.logNote("monitor", ports.LevelWarn, "anomaly: "+e.Message)
-		a.store.Set("degraded", "monitor", e.Message)
+		a.store.Set(ports.HealthDegraded.String(), "monitor", e.Message)
 	case ports.HealthRecovered:
 		a.logNote("monitor", ports.LevelOK, "self-heal: "+e.Message)
-		a.store.Set("self-healed", "monitor", e.Message)
+		a.store.Set(ports.HealthSelfHealed.String(), "monitor", e.Message)
 		prompt := a.cfg.Prompts.recovery(a.lastAnomaly, e.Message)
 		a.lastAnomaly = ""
 		if err := a.provider.SendText(prompt); err != nil {
