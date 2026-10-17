@@ -240,9 +240,17 @@ go test ./...
 ## Layout
 
 ```
-cmd/voice-control-loop/   entrypoint, signal handling, wiring
-internal/audio/           malgo mic capture and speaker playback
-internal/agent/           Gemini Live session wrapper
+cmd/voice-control-loop/   entrypoint, flags, signal handling, wiring
+internal/agent/           Gemini Live session wrapper, confirm gate, wake window
+internal/audio/           malgo capture and speaker playback
+internal/mic/             mic device abstraction + push-to-talk
+internal/monitor/         stream-health sources (simulated + real pacer SSE)
+internal/state/           shared status store (Set/Get/Subscribe)
+internal/stats/           uptime, segment/incident counters
+internal/tools/           agent tools: setStatus, snapshotIncident, getStreamStats, shutdown
+internal/dashboard/       Go HTTP server: static page, SSE, live HLS mount
+internal/ingest/          ffmpeg RTMP->HLS supervisor
+internal/activity/        activity tracker that suppresses the heartbeat during conversation
 ```
 
 ## Latency notes
