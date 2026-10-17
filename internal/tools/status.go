@@ -5,7 +5,7 @@ import (
 
 	"google.golang.org/genai"
 
-	"voice-control-loop/internal/state"
+	"voice-control-loop/internal/core"
 )
 
 // StatusTool is the operator's write handle on the single authoritative
@@ -17,7 +17,7 @@ import (
 // Until a monitor event fires (anomaly or self-heal), the operator's
 // value remains the authoritative state Atlas reports.
 type StatusTool struct {
-	Store *state.Store
+	Store *core.StatusStore
 }
 
 // Declaration returns the FunctionDeclaration advertised to Gemini Live.

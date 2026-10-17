@@ -3,7 +3,7 @@ package tools
 import (
 	"testing"
 
-	"voice-control-loop/internal/state"
+	"voice-control-loop/internal/core"
 )
 
 func TestStatusToolRequiresConfirmation(t *testing.T) {
@@ -26,7 +26,7 @@ func TestStatusToolDeclarationBasics(t *testing.T) {
 }
 
 func TestStatusToolRunWritesToStoreWithOperatorSource(t *testing.T) {
-	store := state.New("healthy")
+	store := core.NewStatusStore("healthy")
 	tool := StatusTool{Store: store}
 
 	result, err := tool.Run(map[string]any{"state": "standby"})
@@ -47,10 +47,10 @@ func TestStatusToolRunWritesToStoreWithOperatorSource(t *testing.T) {
 }
 
 func TestStatusToolRunNotifiesSubscribers(t *testing.T) {
-	store := state.New("healthy")
+	store := core.NewStatusStore("healthy")
 
-	var seen []state.Snapshot
-	store.Subscribe(func(s state.Snapshot) { seen = append(seen, s) })
+	var seen []core.StatusSnapshot
+	store.Subscribe(func(s core.StatusSnapshot) { seen = append(seen, s) })
 
 	tool := StatusTool{Store: store}
 	if _, err := tool.Run(map[string]any{"state": "live"}); err != nil {
@@ -81,7 +81,7 @@ func TestOperatorSetThroughStatusToolSurfacesInStatsReader(t *testing.T) {
 	// End-to-end: an operator setStatus must flow through the store so
 	// a reader (stats.StateFn is wired to store.Get().State in main)
 	// sees the operator value, until a new monitor event overrides.
-	store := state.New("healthy")
+	store := core.NewStatusStore("healthy")
 
 	// Fake stats-side reader: it only looks at the state string.
 	read := func() string { return store.Get().State }

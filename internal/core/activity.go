@@ -1,15 +1,16 @@
-// Package activity tracks "has anything happened recently" so the
-// periodic heartbeat can suppress itself when the operator and Atlas
-// are mid-conversation. The heartbeat is a nudge for genuine idle;
-// firing it while the user is talking cuts them off.
-package activity
+package core
 
 import (
 	"sync"
 	"time"
 )
 
-// Tracker is safe for concurrent use. Zero value is NOT valid; call New.
+// Tracker tracks "has anything happened recently" so the periodic
+// heartbeat can suppress itself when the operator and Atlas are
+// mid-conversation. The heartbeat is a nudge for genuine idle; firing
+// it while the user is talking cuts them off.
+//
+// Tracker is safe for concurrent use. Zero value is NOT valid; call NewTracker.
 type Tracker struct {
 	mu              sync.Mutex
 	lastTouch       time.Time
@@ -17,17 +18,17 @@ type Tracker struct {
 	now             func() time.Time
 }
 
-// Option configures a Tracker at construction time.
-type Option func(*Tracker)
+// TrackerOption configures a Tracker at construction time.
+type TrackerOption func(*Tracker)
 
-// WithClock overrides the time source. Primarily useful in tests.
-func WithClock(fn func() time.Time) Option {
+// WithTrackerClock overrides the time source. Primarily useful in tests.
+func WithTrackerClock(fn func() time.Time) TrackerOption {
 	return func(t *Tracker) { t.now = fn }
 }
 
 // New constructs a Tracker. A fresh tracker reports as "very idle"
 // until the first Touch, so the first heartbeat tick is not suppressed.
-func New(opts ...Option) *Tracker {
+func NewTracker(opts ...TrackerOption) *Tracker {
 	t := &Tracker{now: time.Now}
 	for _, opt := range opts {
 		opt(t)

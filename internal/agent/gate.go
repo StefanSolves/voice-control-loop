@@ -11,7 +11,7 @@ import (
 
 	"google.golang.org/genai"
 
-	"voice-control-loop/internal/activity"
+	"voice-control-loop/internal/core"
 )
 
 // GateSession is the subset of Session the gate uses. *Session
@@ -104,8 +104,8 @@ type Gate struct {
 	// ignores (stray room chatter outside an open wake window), which
 	// is essential for debugging why a confirmation did not land.
 	OnUtterance func(string)
-	Wake        *WakeWindow
-	Activity    *activity.Tracker
+	Wake        *core.WakeWindow
+	Activity    *core.Tracker
 
 	// GraceWindow allows a confirmation that lands slightly BEFORE a
 	// matching proposal to still fire the action. The gate caches the
@@ -122,7 +122,7 @@ type Gate struct {
 	Now func() time.Time
 
 	pending         *genai.FunctionCall
-	cachedDecision  Decision
+	cachedDecision  core.Decision
 	cachedUtterance string
 	cachedAt        time.Time
 }
@@ -284,7 +284,7 @@ func (g *Gate) handleUtterance(text string) {
 	// already be inside an open wake window. Stray room chatter with
 	// no name and no open window is ignored even if it contains
 	// affirmative or negative words.
-	hasName := NameMentioned(text)
+	hasName := core.NameMentioned(text)
 	windowActive := g.Wake != nil && g.Wake.Active()
 	if !hasName && !windowActive {
 		return
@@ -296,14 +296,14 @@ func (g *Gate) handleUtterance(text string) {
 	// Log the matcher decision for every engaged utterance, even if
 	// nothing is pending, so STT mishears are visible in the logs and
 	// on the dashboard transcript trail.
-	decision := MatchConfirmation(text)
+	decision := core.MatchConfirmation(text)
 	log.Printf("[gate] decision=%s for %q", decision, text)
 
 	if g.pending == nil {
 		// Grace: cache a confirm or reject that landed BEFORE a
 		// matching proposal registered. applyCachedDecision on the
 		// next handleProposal picks it up if still fresh.
-		if g.GraceWindow > 0 && (decision == DecisionConfirm || decision == DecisionReject) {
+		if g.GraceWindow > 0 && (decision == core.DecisionConfirm || decision == core.DecisionReject) {
 			g.cachedDecision = decision
 			g.cachedUtterance = text
 			g.cachedAt = g.now()
@@ -319,9 +319,9 @@ func (g *Gate) handleUtterance(text string) {
 // proposal is pending. Shared between the normal path (handleUtterance
 // with pending set) and the grace-apply path (handleProposal picking
 // up a cached pre-proposal decision).
-func (g *Gate) processDecision(decision Decision, text string) {
+func (g *Gate) processDecision(decision core.Decision, text string) {
 	switch decision {
-	case DecisionConfirm:
+	case core.DecisionConfirm:
 		log.Printf("[gate] confirmation accepted: %q", text)
 		call := g.pending
 		g.pending = nil
@@ -359,7 +359,7 @@ func (g *Gate) processDecision(decision Decision, text string) {
 			call.Name, formatResult(result))); err != nil {
 			log.Printf("[gate] send text (ok): %v", err)
 		}
-	case DecisionReject:
+	case core.DecisionReject:
 		log.Printf("[gate] confirmation rejected: %q. tool NOT executed.", text)
 		call := g.pending
 		g.pending = nil
@@ -369,7 +369,7 @@ func (g *Gate) processDecision(decision Decision, text string) {
 			call.Name)); err != nil {
 			log.Printf("[gate] send text (reject): %v", err)
 		}
-	case DecisionUnclear:
+	case core.DecisionUnclear:
 		// Neither confirms nor rejects. Stay pending; next utterance decides.
 	}
 }
@@ -379,20 +379,20 @@ func (g *Gate) processDecision(decision Decision, text string) {
 // still inside the grace window. Called from handleProposal AFTER the
 // ack has been sent, so the model stays coherent on tool-response IDs.
 func (g *Gate) applyCachedDecisionIfFresh() {
-	if g.cachedDecision == DecisionUnclear {
+	if g.cachedDecision == core.DecisionUnclear {
 		return
 	}
 	age := g.now().Sub(g.cachedAt)
 	if age > g.GraceWindow {
 		log.Printf("[gate] cached %s for %q expired (%s > grace %s); dropping",
 			g.cachedDecision, g.cachedUtterance, age, g.GraceWindow)
-		g.cachedDecision = DecisionUnclear
+		g.cachedDecision = core.DecisionUnclear
 		g.cachedUtterance = ""
 		return
 	}
 	decision := g.cachedDecision
 	utter := g.cachedUtterance
-	g.cachedDecision = DecisionUnclear
+	g.cachedDecision = core.DecisionUnclear
 	g.cachedUtterance = ""
 	log.Printf("[gate] grace-apply: cached %s for %q within window (age=%s)",
 		decision, utter, age)

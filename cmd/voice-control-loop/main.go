@@ -13,14 +13,13 @@ import (
 	"syscall"
 	"time"
 
-	"voice-control-loop/internal/activity"
 	"voice-control-loop/internal/agent"
 	"voice-control-loop/internal/audio"
+	"voice-control-loop/internal/core"
 	"voice-control-loop/internal/dashboard"
 	"voice-control-loop/internal/ingest"
 	"voice-control-loop/internal/mic"
 	"voice-control-loop/internal/monitor"
-	"voice-control-loop/internal/state"
 	"voice-control-loop/internal/stats"
 	"voice-control-loop/internal/tools"
 )
@@ -137,11 +136,11 @@ func main() {
 	// transitions and the operator's setStatus write here; the stats
 	// tool and the dashboard tile read here. This is the fix for the
 	// setStatus-is-a-no-op bug: operator overrides now actually land.
-	store := state.New("healthy")
+	store := core.NewStatusStore("healthy")
 
 	// Dashboard subscriber: every store change becomes a status event
 	// on the hub, so the tile and getStreamStats stay in sync.
-	store.Subscribe(func(snap state.Snapshot) {
+	store.Subscribe(func(snap core.StatusSnapshot) {
 		hub.Publish(dashboard.Event{
 			Kind:    "status",
 			State:   snap.State,
@@ -285,8 +284,8 @@ func main() {
 	// the watcher on every monitor event. The heartbeat loop checks
 	// it before injecting a prompt. The wake window gates engagement
 	// so the operator does not have to say "Atlas" every sentence.
-	tracker := activity.New()
-	wake := agent.NewWakeWindow(wakeWindowDuration)
+	tracker := core.NewTracker()
+	wake := core.NewWakeWindow(wakeWindowDuration)
 
 	// Atlas transcripts -> hub ("atlas-said"). Also refresh the wake
 	// window (Atlas speaking counts as an exchange) and touch the
@@ -451,7 +450,7 @@ func splitHostPort(addr string) (host, port string) {
 // spoke, a tool ran, a monitor event fired, or a proposal is pending
 // within the quiet threshold, the heartbeat is deferred to the next
 // tick. This prevents cutting off active conversation.
-func runHeartbeat(ctx context.Context, interval time.Duration, sess *agent.Session, hub *dashboard.Hub, tracker *activity.Tracker) {
+func runHeartbeat(ctx context.Context, interval time.Duration, sess *agent.Session, hub *dashboard.Hub, tracker *core.Tracker) {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 	for {
@@ -514,7 +513,7 @@ func stateFromEvent(e monitor.Event) (string, bool) {
 // statusDetail picks the subtitle text for a status event based on the
 // snapshot's source. Monitor-sourced events keep the anomaly detail;
 // operator-sourced events say so; the initial event uses "steady".
-func statusDetail(snap state.Snapshot) string {
+func statusDetail(snap core.StatusSnapshot) string {
 	switch snap.Source {
 	case "operator":
 		return "set by operator"

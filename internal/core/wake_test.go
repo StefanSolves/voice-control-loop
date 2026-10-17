@@ -1,4 +1,4 @@
-package agent
+package core
 
 import (
 	"testing"
@@ -7,7 +7,7 @@ import (
 
 type wakeClock struct{ t time.Time }
 
-func (c *wakeClock) now() time.Time         { return c.t }
+func (c *wakeClock) now() time.Time          { return c.t }
 func (c *wakeClock) advance(d time.Duration) { c.t = c.t.Add(d) }
 
 func TestWakeWindowStartsInactive(t *testing.T) {

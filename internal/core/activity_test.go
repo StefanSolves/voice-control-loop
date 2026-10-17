@@ -1,4 +1,4 @@
-package activity
+package core
 
 import (
 	"testing"
@@ -7,12 +7,12 @@ import (
 
 type clock struct{ t time.Time }
 
-func (c *clock) now() time.Time        { return c.t }
+func (c *clock) now() time.Time          { return c.t }
 func (c *clock) advance(d time.Duration) { c.t = c.t.Add(d) }
 
 func TestFreshTrackerReportsLargeIdle(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)}
-	tr := New(WithClock(c.now))
+	tr := NewTracker(WithTrackerClock(c.now))
 
 	if idle := tr.IdleFor(); idle < time.Hour {
 		t.Errorf("fresh tracker should report large idle, got %s", idle)
@@ -24,7 +24,7 @@ func TestFreshTrackerReportsLargeIdle(t *testing.T) {
 
 func TestTouchResetsIdle(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)}
-	tr := New(WithClock(c.now))
+	tr := NewTracker(WithTrackerClock(c.now))
 
 	tr.Touch()
 	if idle := tr.IdleFor(); idle != 0 {
@@ -39,7 +39,7 @@ func TestTouchResetsIdle(t *testing.T) {
 
 func TestShouldSuppressHeartbeatRespectsThreshold(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)}
-	tr := New(WithClock(c.now))
+	tr := NewTracker(WithTrackerClock(c.now))
 
 	tr.Touch()
 	c.advance(5 * time.Second)
@@ -55,7 +55,7 @@ func TestShouldSuppressHeartbeatRespectsThreshold(t *testing.T) {
 
 func TestProposalPendingSuppressesIndependentOfIdle(t *testing.T) {
 	c := &clock{t: time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)}
-	tr := New(WithClock(c.now))
+	tr := NewTracker(WithTrackerClock(c.now))
 
 	tr.Touch()
 	c.advance(60 * time.Second) // long idle

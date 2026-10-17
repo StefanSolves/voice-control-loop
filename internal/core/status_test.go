@@ -1,4 +1,4 @@
-package state
+package core
 
 import (
 	"sync"
@@ -13,7 +13,7 @@ func fixedClock(t time.Time) func() time.Time {
 
 func TestNewStartsAtInitialSourceInitial(t *testing.T) {
 	start := time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)
-	s := New("healthy", WithClock(fixedClock(start)))
+	s := NewStatusStore("healthy", WithStoreClock(fixedClock(start)))
 
 	snap := s.Get()
 	if snap.State != "healthy" {
@@ -30,7 +30,7 @@ func TestNewStartsAtInitialSourceInitial(t *testing.T) {
 func TestSetUpdatesStateSourceAndDetail(t *testing.T) {
 	start := time.Date(2026, 10, 4, 12, 0, 0, 0, time.UTC)
 	clock := start
-	s := New("healthy", WithClock(func() time.Time { return clock }))
+	s := NewStatusStore("healthy", WithStoreClock(func() time.Time { return clock }))
 
 	clock = start.Add(5 * time.Second)
 	snap := s.Set("degraded", "monitor", "delayed by 2 tick(s)")
@@ -49,7 +49,7 @@ func TestSetUpdatesStateSourceAndDetail(t *testing.T) {
 }
 
 func TestOperatorSetOverridesMonitor(t *testing.T) {
-	s := New("healthy")
+	s := NewStatusStore("healthy")
 	s.Set("degraded", "monitor", "anomaly")
 	s.Set("standby", "operator", "")
 
@@ -63,7 +63,7 @@ func TestOperatorSetOverridesMonitor(t *testing.T) {
 }
 
 func TestLaterMonitorOverridesOperator(t *testing.T) {
-	s := New("healthy")
+	s := NewStatusStore("healthy")
 	s.Set("standby", "operator", "")
 	s.Set("degraded", "monitor", "real anomaly")
 
@@ -77,11 +77,11 @@ func TestLaterMonitorOverridesOperator(t *testing.T) {
 }
 
 func TestSubscribeFiresOnEverySet(t *testing.T) {
-	s := New("healthy")
+	s := NewStatusStore("healthy")
 
 	var mu sync.Mutex
-	var seen []Snapshot
-	unsub := s.Subscribe(func(snap Snapshot) {
+	var seen []StatusSnapshot
+	unsub := s.Subscribe(func(snap StatusSnapshot) {
 		mu.Lock()
 		seen = append(seen, snap)
 		mu.Unlock()
@@ -106,10 +106,10 @@ func TestSubscribeFiresOnEverySet(t *testing.T) {
 }
 
 func TestUnsubscribeStopsCallbacks(t *testing.T) {
-	s := New("healthy")
+	s := NewStatusStore("healthy")
 
 	var count atomic.Int32
-	unsub := s.Subscribe(func(Snapshot) { count.Add(1) })
+	unsub := s.Subscribe(func(StatusSnapshot) { count.Add(1) })
 	s.Set("degraded", "monitor", "")
 	unsub()
 	s.Set("self-healed", "monitor", "")
@@ -123,10 +123,10 @@ func TestUnsubscribeStopsCallbacks(t *testing.T) {
 }
 
 func TestMultipleSubscribersAllFire(t *testing.T) {
-	s := New("healthy")
+	s := NewStatusStore("healthy")
 	var a, b atomic.Int32
-	defer s.Subscribe(func(Snapshot) { a.Add(1) })()
-	defer s.Subscribe(func(Snapshot) { b.Add(1) })()
+	defer s.Subscribe(func(StatusSnapshot) { a.Add(1) })()
+	defer s.Subscribe(func(StatusSnapshot) { b.Add(1) })()
 
 	s.Set("degraded", "monitor", "")
 	s.Set("self-healed", "monitor", "")
@@ -137,7 +137,7 @@ func TestMultipleSubscribersAllFire(t *testing.T) {
 }
 
 func TestConcurrentSetsAreSafe(t *testing.T) {
-	s := New("healthy")
+	s := NewStatusStore("healthy")
 	var wg sync.WaitGroup
 	for i := 0; i < 50; i++ {
 		wg.Add(1)

@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"google.golang.org/genai"
+
+	"voice-control-loop/internal/core"
 )
 
 // -----------------------------------------------------------------------------
@@ -89,7 +91,7 @@ func TestProposalForConfirmRequiredToolAcksImmediately(t *testing.T) {
 	tool := &fakeTool{name: "setStatus", requiresConfirm: true}
 	sess.tools["setStatus"] = tool
 
-	gate := &Gate{Session: sess, Wake: NewWakeWindow(1 * time.Minute)}
+	gate := &Gate{Session: sess, Wake: core.NewWakeWindow(1 * time.Minute)}
 
 	call := &genai.FunctionCall{
 		ID:   "call-1",
@@ -134,7 +136,7 @@ func TestConfirmationUnblocksAndRunsTool(t *testing.T) {
 	}
 	sess.tools["setStatus"] = tool
 
-	gate := &Gate{Session: sess, Wake: NewWakeWindow(1 * time.Minute)}
+	gate := &Gate{Session: sess, Wake: core.NewWakeWindow(1 * time.Minute)}
 
 	gate.handleProposal(&genai.FunctionCall{
 		ID: "c1", Name: "setStatus", Args: map[string]any{"state": "standby"},
@@ -187,7 +189,7 @@ func TestRejectionDoesNotRunToolAndSendsSystemNote(t *testing.T) {
 	tool := &fakeTool{name: "snapshotIncident", requiresConfirm: true}
 	sess.tools["snapshotIncident"] = tool
 
-	gate := &Gate{Session: sess, Wake: NewWakeWindow(1 * time.Minute)}
+	gate := &Gate{Session: sess, Wake: core.NewWakeWindow(1 * time.Minute)}
 
 	gate.handleProposal(&genai.FunctionCall{ID: "c1", Name: "snapshotIncident"})
 	if len(sess.toolResponses) != 1 {
@@ -229,7 +231,7 @@ func TestConfirmationWithOpenWakeWindowSkipsNameRequirement(t *testing.T) {
 	tool := &fakeTool{name: "setStatus", requiresConfirm: true}
 	sess.tools["setStatus"] = tool
 
-	wake := NewWakeWindow(1 * time.Minute)
+	wake := core.NewWakeWindow(1 * time.Minute)
 	wake.Refresh() // simulate operator having previously addressed Atlas
 	gate := &Gate{Session: sess, Wake: wake}
 
@@ -245,7 +247,7 @@ func TestConfirmationErrorStillNotifiesModel(t *testing.T) {
 	sess := newFakeGateSession()
 	tool := &fakeTool{name: "setStatus", requiresConfirm: true, returnErr: errors.New("disk full")}
 	sess.tools["setStatus"] = tool
-	gate := &Gate{Session: sess, Wake: NewWakeWindow(1 * time.Minute)}
+	gate := &Gate{Session: sess, Wake: core.NewWakeWindow(1 * time.Minute)}
 
 	gate.handleProposal(&genai.FunctionCall{ID: "c1", Name: "setStatus"})
 	gate.handleUtterance("Atlas, do it")
@@ -268,7 +270,7 @@ func TestReadOnlyToolStillBypassesConfirmGate(t *testing.T) {
 		returnResult:    map[string]any{"state": "healthy"},
 	}
 	sess.tools["getStreamStats"] = tool
-	gate := &Gate{Session: sess, Wake: NewWakeWindow(1 * time.Minute)}
+	gate := &Gate{Session: sess, Wake: core.NewWakeWindow(1 * time.Minute)}
 
 	gate.handleProposal(&genai.FunctionCall{ID: "r1", Name: "getStreamStats"})
 
@@ -287,7 +289,7 @@ func TestSupersedingDifferentProposalNotifiesModelViaText(t *testing.T) {
 	// Regression: supersede still fires for genuinely different proposals.
 	sess := newFakeGateSession()
 	sess.tools["setStatus"] = &fakeTool{name: "setStatus", requiresConfirm: true}
-	gate := &Gate{Session: sess, Wake: NewWakeWindow(1 * time.Minute)}
+	gate := &Gate{Session: sess, Wake: core.NewWakeWindow(1 * time.Minute)}
 
 	gate.handleProposal(&genai.FunctionCall{
 		ID: "c1", Name: "setStatus", Args: map[string]any{"state": "standby"},
@@ -316,7 +318,7 @@ func TestProposalOpensWakeWindow(t *testing.T) {
 	sess := newFakeGateSession()
 	sess.tools["setStatus"] = &fakeTool{name: "setStatus", requiresConfirm: true}
 
-	wake := NewWakeWindow(1 * time.Minute)
+	wake := core.NewWakeWindow(1 * time.Minute)
 	gate := &Gate{Session: sess, Wake: wake}
 
 	if wake.Active() {
@@ -336,7 +338,7 @@ func TestBareDoItAfterProposalFiresTool(t *testing.T) {
 	tool := &fakeTool{name: "setStatus", requiresConfirm: true}
 	sess.tools["setStatus"] = tool
 
-	wake := NewWakeWindow(1 * time.Minute)
+	wake := core.NewWakeWindow(1 * time.Minute)
 	gate := &Gate{Session: sess, Wake: wake}
 
 	// Wake starts closed; proposal opens it.
@@ -357,7 +359,7 @@ func TestBareYesAfterProposalFiresTool(t *testing.T) {
 	tool := &fakeTool{name: "setStatus", requiresConfirm: true}
 	sess.tools["setStatus"] = tool
 
-	gate := &Gate{Session: sess, Wake: NewWakeWindow(1 * time.Minute)}
+	gate := &Gate{Session: sess, Wake: core.NewWakeWindow(1 * time.Minute)}
 	gate.handleProposal(&genai.FunctionCall{ID: "c1", Name: "setStatus"})
 	gate.handleUtterance("yes")
 
@@ -387,7 +389,7 @@ func TestDuplicateProposalKeepsExistingPending(t *testing.T) {
 	sess := newFakeGateSession()
 	sess.tools["setStatus"] = &fakeTool{name: "setStatus", requiresConfirm: true}
 
-	gate := &Gate{Session: sess, Wake: NewWakeWindow(1 * time.Minute)}
+	gate := &Gate{Session: sess, Wake: core.NewWakeWindow(1 * time.Minute)}
 
 	gate.handleProposal(&genai.FunctionCall{
 		ID: "c1", Name: "setStatus", Args: map[string]any{"state": "standby"},
@@ -467,13 +469,13 @@ func TestGateLogsDecisionForEveryEngagedUtterance(t *testing.T) {
 
 	sess := newFakeGateSession()
 	sess.tools["setStatus"] = &fakeTool{name: "setStatus", requiresConfirm: true}
-	gate := &Gate{Session: sess, Wake: NewWakeWindow(1 * time.Minute)}
+	gate := &Gate{Session: sess, Wake: core.NewWakeWindow(1 * time.Minute)}
 
 	// Open a proposal so the window is open and bare utterances are engaged.
 	gate.handleProposal(&genai.FunctionCall{ID: "c1", Name: "setStatus"})
 
 	cases := []struct {
-		utter       string
+		utter              string
 		wantDecisionSubstr string
 	}{
 		{"maybe later", "decision=unclear"},
@@ -538,7 +540,7 @@ func TestGraceConfirmBeforeProposalFiresTool(t *testing.T) {
 
 	gate := &Gate{
 		Session:     sess,
-		Wake:        NewWakeWindow(1 * time.Minute),
+		Wake:        core.NewWakeWindow(1 * time.Minute),
 		GraceWindow: 3 * time.Second,
 	}
 	gate.Wake.Refresh() // operator previously engaged
@@ -548,7 +550,7 @@ func TestGraceConfirmBeforeProposalFiresTool(t *testing.T) {
 	if tool.runCount != 0 {
 		t.Fatalf("precondition: tool must not run before any proposal; runCount=%d", tool.runCount)
 	}
-	if gate.cachedDecision != DecisionConfirm {
+	if gate.cachedDecision != core.DecisionConfirm {
 		t.Fatalf("confirmation must be cached; got cachedDecision=%s", gate.cachedDecision)
 	}
 
@@ -558,7 +560,7 @@ func TestGraceConfirmBeforeProposalFiresTool(t *testing.T) {
 	if tool.runCount != 1 {
 		t.Errorf("grace window must auto-apply the cached confirm; runCount=%d", tool.runCount)
 	}
-	if gate.cachedDecision != DecisionUnclear {
+	if gate.cachedDecision != core.DecisionUnclear {
 		t.Errorf("cache must be cleared after grace-apply; got %s", gate.cachedDecision)
 	}
 }
@@ -570,7 +572,7 @@ func TestGraceRejectBeforeProposalCancels(t *testing.T) {
 
 	gate := &Gate{
 		Session:     sess,
-		Wake:        NewWakeWindow(1 * time.Minute),
+		Wake:        core.NewWakeWindow(1 * time.Minute),
 		GraceWindow: 3 * time.Second,
 	}
 	gate.Wake.Refresh()
@@ -606,7 +608,7 @@ func TestGraceCacheExpiresAfterWindow(t *testing.T) {
 
 	gate := &Gate{
 		Session:     sess,
-		Wake:        NewWakeWindow(1 * time.Minute),
+		Wake:        core.NewWakeWindow(1 * time.Minute),
 		GraceWindow: 3 * time.Second,
 		Now:         func() time.Time { return clock },
 	}
@@ -619,7 +621,7 @@ func TestGraceCacheExpiresAfterWindow(t *testing.T) {
 	if tool.runCount != 0 {
 		t.Errorf("stale cached decision must not auto-apply; runCount=%d", tool.runCount)
 	}
-	if gate.cachedDecision != DecisionUnclear {
+	if gate.cachedDecision != core.DecisionUnclear {
 		t.Error("stale cache must be cleared on expiry")
 	}
 }
@@ -632,13 +634,13 @@ func TestGraceDisabledWhenGraceWindowZero(t *testing.T) {
 
 	gate := &Gate{
 		Session: sess,
-		Wake:    NewWakeWindow(1 * time.Minute),
+		Wake:    core.NewWakeWindow(1 * time.Minute),
 		// GraceWindow: 0 (disabled)
 	}
 	gate.Wake.Refresh()
 
 	gate.handleUtterance("do it")
-	if gate.cachedDecision != DecisionUnclear {
+	if gate.cachedDecision != core.DecisionUnclear {
 		t.Error("GraceWindow=0 must not cache decisions")
 	}
 	gate.handleProposal(&genai.FunctionCall{ID: "c1", Name: "setStatus"})
@@ -667,7 +669,7 @@ func TestSameFrameProposalAndConfirmFiresToolInBothOrderings(t *testing.T) {
 
 			gate := &Gate{
 				Session:     sess,
-				Wake:        NewWakeWindow(1 * time.Minute),
+				Wake:        core.NewWakeWindow(1 * time.Minute),
 				GraceWindow: 3 * time.Second,
 			}
 			gate.Wake.Refresh()
