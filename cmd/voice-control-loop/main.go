@@ -302,7 +302,7 @@ func buildProvider(name string, cf composedFlags) (ports.ConversationProvider, *
 		}
 		comp := composed.New(composed.Options{
 			STT: &composed.Whisper{Bin: cf.whisperBin, Model: cf.whisperModel},
-			LLM: gemini.NewText(cf.textModel),
+			LLM: gemini.NewText(gemini.TextOptions{Model: cf.textModel}),
 			TTS: tts,
 		})
 		return comp, comp, nil

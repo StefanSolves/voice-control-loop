@@ -21,8 +21,9 @@ const DefaultTextModel = "gemini-3.8-flash"
 // Not safe for concurrent use; the composed provider's turn worker is
 // its only caller.
 type Text struct {
-	model string
-	chat  *genai.Chat
+	model  string
+	client ClientOptions
+	chat   *genai.Chat
 
 	// synthetic records tool-call IDs minted here because the model
 	// left them empty. They are stripped again on the way back so the
@@ -31,19 +32,25 @@ type Text struct {
 	nextID    int
 }
 
+// TextOptions configures the text brain. Zero values use the package
+// defaults, including the Gemini API backend.
+type TextOptions struct {
+	Model  string
+	Client ClientOptions
+}
+
 // NewText returns an unopened text brain. An empty model means
-// DefaultTextModel. The SDK reads GEMINI_API_KEY (or GOOGLE_API_KEY)
-// from the environment.
-func NewText(model string) *Text {
-	if model == "" {
-		model = DefaultTextModel
+// DefaultTextModel.
+func NewText(opts TextOptions) *Text {
+	if opts.Model == "" {
+		opts.Model = DefaultTextModel
 	}
-	return &Text{model: model, synthetic: make(map[string]bool)}
+	return &Text{model: opts.Model, client: opts.Client, synthetic: make(map[string]bool)}
 }
 
 // Open creates the chat with cfg's system instruction and tools.
 func (t *Text) Open(ctx context.Context, cfg ports.ConversationConfig) error {
-	client, err := newClient(ctx)
+	client, err := newClient(ctx, t.client)
 	if err != nil {
 		return err
 	}

@@ -43,13 +43,13 @@ func TestParseReplyErrors(t *testing.T) {
 }
 
 func TestTextSendBeforeOpenFails(t *testing.T) {
-	if _, _, err := NewText("").SendText(context.Background(), "hi"); err == nil {
+	if _, _, err := NewText(TextOptions{}).SendText(context.Background(), "hi"); err == nil {
 		t.Error("SendText before Open must fail")
 	}
 }
 
 func TestNewTextDefaultsModel(t *testing.T) {
-	if got := NewText("").model; got != DefaultTextModel {
+	if got := NewText(TextOptions{}).model; got != DefaultTextModel {
 		t.Errorf("model = %q, want %q", got, DefaultTextModel)
 	}
 }

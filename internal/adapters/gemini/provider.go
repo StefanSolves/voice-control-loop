@@ -29,13 +29,17 @@ const (
 var _ ports.ConversationProvider = (*Provider)(nil)
 
 // Options configures the Gemini Live session. Zero values use the
-// package defaults. The SDK reads GEMINI_API_KEY (or GOOGLE_API_KEY)
-// from the environment.
+// package defaults, including the Gemini API backend.
 type Options struct {
 	Model    string
 	Voice    string
 	Language string
+	Client   ClientOptions
 }
+
+// errNotConnected is returned by Send* when there is no Live session,
+// e.g. after a best-effort Vertex connect failed.
+var errNotConnected = errors.New("gemini live: no session")
 
 // Provider is a native speech-to-speech brain: operator audio goes in,
 // assistant audio, transcripts and tool calls come out of one Live
@@ -76,7 +80,7 @@ func (p *Provider) Name() string { return "gemini" }
 // Connect opens a Gemini Live session with audio response modality,
 // input and output transcription enabled, and cfg's tools registered.
 func (p *Provider) Connect(ctx context.Context, cfg ports.ConversationConfig) error {
-	client, err := newClient(ctx)
+	client, err := newClient(ctx, p.opts.Client)
 	if err != nil {
 		return err
 	}
@@ -103,6 +107,16 @@ func (p *Provider) Connect(ctx context.Context, cfg ports.ConversationConfig) er
 
 	live, err := client.Live.Connect(ctx, p.opts.Model, liveCfg)
 	if err != nil {
+		if p.opts.Client.Backend == BackendVertex {
+			// Live on Vertex is best-effort: the model may not be
+			// offered in this location. Keep the app (dashboard,
+			// monitor) running with the conversation ended.
+			log.Printf("[gemini] Live model %q unavailable on %s: %v", p.opts.Model, p.opts.Client, err)
+			log.Printf("[gemini] Live on Vertex is best-effort. Use -provider=composed (text on Vertex), or try another -gcp-location. Continuing without a conversation.")
+			close(p.events)
+			close(p.audio)
+			return nil
+		}
 		return fmt.Errorf("live connect: %w", err)
 	}
 	p.live = live
@@ -123,6 +137,9 @@ func (p *Provider) AudioOut() <-chan []byte                { return p.audio }
 
 // SendAudio forwards one 16 kHz mono s16le PCM frame.
 func (p *Provider) SendAudio(pcm []byte) error {
+	if p.live == nil {
+		return errNotConnected
+	}
 	p.sendMu.Lock()
 	defer p.sendMu.Unlock()
 	return p.live.SendRealtimeInput(genai.LiveRealtimeInput{
@@ -136,6 +153,9 @@ func (p *Provider) SendAudio(pcm []byte) error {
 // whether the ack actually sent and whether sendMu lock-wait is the
 // source of a stall when the pending-proposal path misbehaves.
 func (p *Provider) SendToolResult(res ports.ToolResult) error {
+	if p.live == nil {
+		return errNotConnected
+	}
 	log.Printf("[live-send] tool-response id=%s name=%s result=%v (sending)", res.ID, res.Name, res.Result)
 	t0 := time.Now()
 	p.sendMu.Lock()
@@ -167,6 +187,9 @@ func (p *Provider) SendToolResult(res ports.ToolResult) error {
 // source of session stalls after a confirmation, the [live-send] logs
 // will show a long gap between (sending) and OK/FAILED.
 func (p *Provider) SendText(text string) error {
+	if p.live == nil {
+		return errNotConnected
+	}
 	preview := text
 	if len(preview) > 80 {
 		preview = preview[:77] + "..."
