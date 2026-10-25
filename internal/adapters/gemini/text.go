@@ -43,9 +43,9 @@ func NewText(model string) *Text {
 
 // Open creates the chat with cfg's system instruction and tools.
 func (t *Text) Open(ctx context.Context, cfg ports.ConversationConfig) error {
-	client, err := genai.NewClient(ctx, &genai.ClientConfig{Backend: genai.BackendGeminiAPI})
+	client, err := newClient(ctx)
 	if err != nil {
-		return fmt.Errorf("genai client: %w", err)
+		return err
 	}
 	gcfg := &genai.GenerateContentConfig{}
 	if cfg.SystemInstruction != "" {

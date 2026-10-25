@@ -76,12 +76,9 @@ func (p *Provider) Name() string { return "gemini" }
 // Connect opens a Gemini Live session with audio response modality,
 // input and output transcription enabled, and cfg's tools registered.
 func (p *Provider) Connect(ctx context.Context, cfg ports.ConversationConfig) error {
-	client, err := genai.NewClient(ctx, &genai.ClientConfig{
-		Backend:     genai.BackendGeminiAPI,
-		HTTPOptions: genai.HTTPOptions{APIVersion: "v1beta"},
-	})
+	client, err := newClient(ctx)
 	if err != nil {
-		return fmt.Errorf("genai client: %w", err)
+		return err
 	}
 
 	liveCfg := &genai.LiveConnectConfig{
