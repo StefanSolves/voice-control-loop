@@ -56,9 +56,9 @@ func TestWhisperCheckGivesInstallHints(t *testing.T) {
 
 func TestCleanTranscript(t *testing.T) {
 	cases := map[string]string{
-		" Atlas, do it.\n":               "Atlas, do it.",
-		"[BLANK_AUDIO]":                  "",
-		" (silence) ":                    "",
+		" Atlas, do it.\n":                "Atlas, do it.",
+		"[BLANK_AUDIO]":                   "",
+		" (silence) ":                     "",
 		"[Music] Atlas\n  status  please": "Atlas status please",
 	}
 	for in, want := range cases {
