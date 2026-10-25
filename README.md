@@ -45,6 +45,71 @@ go run ./cmd/voice-control-loop
 
 Speak. Hear a reply. Ctrl-C stops cleanly.
 
+## Providers
+
+`-provider` picks the brain. Both implement the same `ports.ConversationProvider` port, so the core control loop, confirm gate, read-only vs side-effecting tool policy, tools and dashboard are identical either way.
+
+| | `live` (default) | `composed` |
+|---|---|---|
+| Pipeline | Gemini Live, native speech-to-speech (`gemini-3.8-live`) | local whisper.cpp STT → Gemini Flash **text** (`GenerateContent`) → local TTS (`say` or Piper) |
+| Billed | audio tokens in and out | text tokens only; STT and TTS are local and free |
+| Turn-taking | streaming, server VAD, barge-in | push-to-talk delimits each turn, no barge-in |
+| Use it for | stage demos (premium, most natural) | day-to-day development (cheap) |
+
+**Why composed exists:** Live bills audio tokens, roughly 4x the text rate on input and 2.7x on output, for every second the mic is open and every word Atlas says. The composed provider sends only the transcript and the reply text to Gemini Flash, so iterating on prompts, tools and the gate costs a fraction as much. Keep `live` for the stage.
+
+```sh
+# Live (default): native audio
+go run ./cmd/voice-control-loop
+
+# Composed: local STT + Flash text + macOS say
+go run ./cmd/voice-control-loop -provider=composed -whisper-model ~/models/ggml-base.en.bin
+
+# Composed with Piper instead of say
+go run ./cmd/voice-control-loop -provider=composed -whisper-model ~/models/ggml-base.en.bin \
+  -tts=piper -piper-voice ~/models/en_GB-alan-medium.onnx
+```
+
+Composed-mode flags (ignored with `-provider=live`):
+
+| Flag | Env | Default | Meaning |
+|---|---|---|---|
+| `-text-model` | | `gemini-3.8-flash` | Gemini text model (GenerateContent, not Live) |
+| `-whisper-bin` | `WHISPER_BIN` | `whisper-cli` | whisper.cpp CLI binary |
+| `-whisper-model` | `WHISPER_MODEL` | (none) | path to a ggml model, e.g. `ggml-base.en.bin` |
+| `-tts` | | `say` | `say` (macOS, zero setup) or `piper` |
+| `-piper-bin` | `PIPER_BIN` | `piper` | Piper binary (only with `-tts=piper`) |
+| `-piper-voice` | `PIPER_VOICE` | (none) | Piper `.onnx` voice; its `.onnx.json` must sit next to it |
+
+The API key is the same `GEMINI_API_KEY` as Live mode (shell env or `.env`, see Setup).
+
+### Installing the local stages
+
+- **whisper.cpp (required for speech input):**
+
+  ```sh
+  brew install whisper-cpp          # provides whisper-cli
+  mkdir -p ~/models
+  curl -L -o ~/models/ggml-base.en.bin \
+    https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+  ```
+
+  `base.en` is a good speed/accuracy trade-off on Apple silicon; `small.en` is more accurate and slower.
+- **say:** ships with macOS; nothing to install.
+- **Piper (optional):** `pipx install piper-tts` (or a release from https://github.com/rhasspy/piper/releases), then download a voice (`.onnx` + `.onnx.json`) from https://huggingface.co/rhasspy/piper-voices.
+
+Missing pieces never crash the app. At startup the composed provider checks each stage and logs exactly what to install. A missing whisper binary or model disables speech input (typed `/operator/say` turns, heartbeats and narration still work); a missing TTS binary or voice disables speech output (replies still appear on the dashboard). Only a failure to open the Gemini text session is fatal, same as Live.
+
+### How a composed turn works
+
+1. Open the mic (`m` in the terminal, or hold **Talk** in the dashboard) and speak. Frames are buffered while push-to-talk is open.
+2. Close the mic. The utterance is written to a temp WAV and transcribed by `whisper-cli`. Taps shorter than 300 ms are ignored.
+3. The transcript goes to the core as a user transcript (so the confirm gate sees it, exactly like Live) and to Gemini Flash as the next chat turn.
+4. Tool calls from Flash go through the unchanged gate: read-only tools answer inline; side-effecting tools are acked `awaiting_confirmation` and only run after "Atlas, do it", with the outcome fed back as a `SYSTEM NOTE` turn.
+5. Each reply is synthesised by `say` / Piper, resampled to 24 kHz and played through the normal speaker path, with the half-duplex mic gate still applied.
+
+Push-to-talk is what ends a turn, so `-provider=composed` forces `-ptt` on.
+
 ## IMPORTANT: wear headphones
 
 **P0 assumes you are wearing headphones for every test.** Open-air laptop mic + speaker will feed back: the model hears its own voice, cuts itself off, and the session becomes unusable within seconds.
@@ -236,21 +301,28 @@ go test ./...
 - `internal/dashboard/dashboard_test.go` — 9 cases covering hub broadcast + slow-sub drop, `/anomaly` method gating, `/anomaly` trigger invocation, `/events` SSE round-trip, index + static asset serving.
 - `internal/stats/stats_test.go` — 7 cases: initial snapshot, uptime tracks clock, tick increments only while healthy, anomaly bumps incident counter + timestamp, zero-time anomaly falls back to clock, self-heal is a no-op for the incident counter, defensive-copy of `LastIncidentAt`.
 - `internal/tools/stats_test.go` — 4 cases: read-only flag, declaration basics, Run returns the expected shape with and without incidents.
+- `internal/adapters/composed/*_test.go` — the composed provider with every external dependency faked once in `fakes_test.go`: in-memory STT/LLM/TTS stage doubles, and fake `whisper-cli` / `say` / `piper` binaries (the test binary re-invoked through a symlink). Covers the utterance pipeline, tool-call round trips and timeouts, graceful degradation when binaries are missing, WAV parsing/resampling, and an end-to-end run of the real core gate on top of the provider (read-only inline, gated ack, voice confirmation, SYSTEM NOTE).
+- `internal/adapters/gemini/text_test.go` — reply parsing for the Flash text brain (thought parts never spoken, tool calls extracted, blocked prompts are errors).
 
 ## Layout
 
 ```
-cmd/voice-control-loop/   entrypoint, flags, signal handling, wiring
-internal/agent/           Gemini Live session wrapper, confirm gate, wake window
-internal/audio/           malgo capture and speaker playback
-internal/mic/             mic device abstraction + push-to-talk
-internal/monitor/         stream-health sources (simulated + real pacer SSE)
-internal/state/           shared status store (Set/Get/Subscribe)
-internal/stats/           uptime, segment/incident counters
-internal/tools/           agent tools: setStatus, snapshotIncident, getStreamStats, shutdown
-internal/dashboard/       Go HTTP server: static page, SSE, live HLS mount
-internal/ingest/          ffmpeg RTMP->HLS supervisor
-internal/activity/        activity tracker that suppresses the heartbeat during conversation
+cmd/voice-control-loop/          entrypoint, flags, signal handling, wiring, Atlas persona
+internal/ports/                  the canonical port interfaces + shared types (defined once)
+internal/ports/portstest/        the single set of in-memory fakes for every port
+internal/core/                   control loop, confirm gate, tool registry, status store, wake window, activity
+internal/adapters/gemini/        Gemini Live provider + Flash text brain (only genai importer)
+internal/adapters/composed/      composed provider: whisper.cpp STT + text LLM + say/Piper TTS
+internal/adapters/voice/         malgo mic capture, speaker playback, PTT / half-duplex mic gate
+internal/adapters/sim/           simulated stream-health source
+internal/adapters/pacer/         real stream-health source (hls-orchestrator pacer SSE)
+internal/adapters/stats/         uptime, segment/incident counters
+internal/adapters/tools/         setStatus, snapshotIncident, getStreamStats, shutdown
+internal/adapters/dashboard/     Go HTTP server: static page, SSE, live HLS mount
+internal/adapters/ingest/        ffmpeg RTMP->HLS supervisor
+internal/adapters/keyboard/      raw-mode terminal keys
+internal/adapters/httpinput/     typed operator utterances over HTTP
+internal/adapters/logs/          log-line notifier
 ```
 
 ## Latency notes
