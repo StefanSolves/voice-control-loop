@@ -1,6 +1,7 @@
 // Package gemini adapts the Gemini Live bidirectional audio API to the
-// ports.ConversationProvider port. It is the only package in the module
-// that imports google.golang.org/genai.
+// ports.ConversationProvider port, and provides Text, a GenerateContent
+// text brain used as the composed provider's LLM stage. It is the only
+// package in the module that imports google.golang.org/genai.
 package gemini
 
 import (

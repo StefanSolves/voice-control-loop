@@ -60,6 +60,8 @@ func run() error {
 		"require push-to-talk to send mic audio (on by default for on-stage demos; -ptt=false for always-open)")
 	providerName := flag.String("provider", "live",
 		"conversation provider: 'live' = Gemini Live native audio (premium, for demos); 'composed' = local STT + Gemini Flash text + local TTS (cheap, for dev)")
+	textModel := flag.String("text-model", gemini.DefaultTextModel,
+		"Gemini text model for -provider=composed (GenerateContent, text tokens only)")
 	whisperBin := flag.String("whisper-bin", envOr("WHISPER_BIN", composed.DefaultWhisperBin),
 		"whisper.cpp CLI binary for -provider=composed speech-to-text (env WHISPER_BIN)")
 	whisperModel := flag.String("whisper-model", os.Getenv("WHISPER_MODEL"),
@@ -136,6 +138,7 @@ func run() error {
 	notifier := core.MultiNotifier{hub, st, &logs.Notifier{}}
 
 	provider, comp, err := buildProvider(*providerName, composedFlags{
+		textModel:    *textModel,
 		whisperBin:   *whisperBin,
 		whisperModel: *whisperModel,
 	})
@@ -263,6 +266,7 @@ func splitHostPort(addr string) (host, port string) {
 
 // composedFlags carries the flags that configure -provider=composed.
 type composedFlags struct {
+	textModel    string
 	whisperBin   string
 	whisperModel string
 }
@@ -277,6 +281,7 @@ func buildProvider(name string, cf composedFlags) (ports.ConversationProvider, *
 	case "composed":
 		comp := composed.New(composed.Options{
 			STT: &composed.Whisper{Bin: cf.whisperBin, Model: cf.whisperModel},
+			LLM: gemini.NewText(cf.textModel),
 		})
 		return comp, comp, nil
 	default:
