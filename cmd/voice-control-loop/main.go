@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"voice-control-loop/internal/adapters/composed"
 	"voice-control-loop/internal/adapters/dashboard"
 	"voice-control-loop/internal/adapters/gemini"
 	"voice-control-loop/internal/adapters/httpinput"
@@ -57,6 +58,8 @@ func run() error {
 		"host:port ffmpeg listens on for RTMP (only used when -ingest=true)")
 	pttEnabled := flag.Bool("ptt", true,
 		"require push-to-talk to send mic audio (on by default for on-stage demos; -ptt=false for always-open)")
+	providerName := flag.String("provider", "live",
+		"conversation provider: 'live' = Gemini Live native audio (premium, for demos); 'composed' = local STT + Gemini Flash text + local TTS (cheap, for dev)")
 	flag.Parse()
 
 	if os.Getenv("GEMINI_API_KEY") == "" && os.Getenv("GOOGLE_API_KEY") == "" {
@@ -128,6 +131,18 @@ func run() error {
 
 	notifier := core.MultiNotifier{hub, st, &logs.Notifier{}}
 
+	provider, comp, err := buildProvider(*providerName)
+	if err != nil {
+		return fmt.Errorf("provider: %w", err)
+	}
+	log.Printf("[provider] %s", provider.Name())
+	if comp != nil && !*pttEnabled {
+		// Composed mode is turn-based: push-to-talk delimits each
+		// utterance, so an always-open mic would never end a turn.
+		log.Printf("[provider] composed mode needs push-to-talk to delimit turns; ignoring -ptt=false")
+		*pttEnabled = true
+	}
+
 	// Voice: mic -> PTT/half-duplex gate -> brain, brain -> speaker.
 	vox, err := voice.Start(ctx, voice.Options{
 		PTT: *pttEnabled,
@@ -137,6 +152,13 @@ func run() error {
 				stateStr = "open"
 			}
 			notifier.Notify(ports.Notification{Kind: ports.NoteMicState, State: stateStr, Message: reason})
+			if comp != nil {
+				if open {
+					comp.BeginUtterance()
+				} else {
+					comp.EndUtterance()
+				}
+			}
 		},
 	})
 	if err != nil {
@@ -164,7 +186,7 @@ func run() error {
 	keys := keyboard.New(vox, cancel)
 
 	agent := core.New(core.Config{
-		Provider:          gemini.New(gemini.Options{}),
+		Provider:          provider,
 		Tools:             registry,
 		Sources:           []ports.EventSource{src},
 		Inputs:            []ports.OperatorInput{vox, dash, say, keys},
@@ -230,6 +252,21 @@ func splitHostPort(addr string) (host, port string) {
 		return addr, ""
 	}
 	return addr[:i], addr[i+1:]
+}
+
+// buildProvider constructs the conversation provider named by the
+// -provider flag. The composed provider is also returned concretely so
+// push-to-talk can mark utterance boundaries on it; it is nil for live.
+func buildProvider(name string) (ports.ConversationProvider, *composed.Provider, error) {
+	switch name {
+	case "", "live":
+		return gemini.New(gemini.Options{}), nil, nil
+	case "composed":
+		comp := composed.New(composed.Options{})
+		return comp, comp, nil
+	default:
+		return nil, nil, fmt.Errorf("unknown provider %q; want 'live' or 'composed'", name)
+	}
 }
 
 // buildEventSource constructs the sim or real stream-health source
