@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"testing"
+
+	"voice-control-loop/internal/adapters/gemini"
+)
 
 func TestBuildProvider(t *testing.T) {
 	cases := []struct {
@@ -18,7 +22,7 @@ func TestBuildProvider(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			p, comp, err := buildProvider(tc.provider, composedFlags{tts: tc.tts})
+			p, comp, err := buildProvider(tc.provider, gemini.ClientOptions{}, composedFlags{tts: tc.tts})
 			if tc.wantErr {
 				if err == nil {
 					t.Fatal("want an error")

@@ -58,6 +58,12 @@ func run() error {
 		"host:port ffmpeg listens on for RTMP (only used when -ingest=true)")
 	pttEnabled := flag.Bool("ptt", true,
 		"require push-to-talk to send mic audio (on by default for on-stage demos; -ptt=false for always-open)")
+	backend := flag.String("backend", string(gemini.BackendFromEnv(os.Getenv)),
+		"genai backend: 'gemini' = Gemini API with GEMINI_API_KEY; 'vertex' = Vertex AI with Application Default Credentials (env GOOGLE_GENAI_USE_VERTEXAI=true selects vertex)")
+	gcpProject := flag.String("gcp-project", os.Getenv("GOOGLE_CLOUD_PROJECT"),
+		"GCP project id billed for -backend=vertex (env GOOGLE_CLOUD_PROJECT)")
+	gcpLocation := flag.String("gcp-location", envOr("GOOGLE_CLOUD_LOCATION", gemini.DefaultVertexLocation),
+		"Vertex AI location for -backend=vertex (env GOOGLE_CLOUD_LOCATION)")
 	providerName := flag.String("provider", "live",
 		"conversation provider: 'live' = Gemini Live native audio (premium, for demos); 'composed' = local STT + Gemini Flash text + local TTS (cheap, for dev)")
 	textModel := flag.String("text-model", gemini.DefaultTextModel,
@@ -74,14 +80,20 @@ func run() error {
 		"path to a Piper .onnx voice for -tts=piper (env PIPER_VOICE)")
 	flag.Parse()
 
-	if os.Getenv("GEMINI_API_KEY") == "" && os.Getenv("GOOGLE_API_KEY") == "" {
-		return errors.New("GEMINI_API_KEY is not set. Copy .env.example to .env and fill it in, or export it in your shell.")
+	client := gemini.ClientOptions{
+		Backend:  gemini.Backend(*backend),
+		Project:  *gcpProject,
+		Location: *gcpLocation,
+	}
+	if err := client.Validate(os.Getenv); err != nil {
+		return err
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
 	log.Printf("voice-control-loop starting")
+	log.Printf("[backend] %s", client)
 	log.Printf("tip: wear headphones. open-air mic+speaker will feed back.")
 
 	hub := dashboard.NewHub()
@@ -143,7 +155,7 @@ func run() error {
 
 	notifier := core.MultiNotifier{hub, st, &logs.Notifier{}}
 
-	provider, comp, err := buildProvider(*providerName, composedFlags{
+	provider, comp, err := buildProvider(*providerName, client, composedFlags{
 		textModel:    *textModel,
 		whisperBin:   *whisperBin,
 		whisperModel: *whisperModel,
@@ -286,10 +298,10 @@ type composedFlags struct {
 // buildProvider constructs the conversation provider named by the
 // -provider flag. The composed provider is also returned concretely so
 // push-to-talk can mark utterance boundaries on it; it is nil for live.
-func buildProvider(name string, cf composedFlags) (ports.ConversationProvider, *composed.Provider, error) {
+func buildProvider(name string, client gemini.ClientOptions, cf composedFlags) (ports.ConversationProvider, *composed.Provider, error) {
 	switch name {
 	case "", "live":
-		return gemini.New(gemini.Options{}), nil, nil
+		return gemini.New(gemini.Options{Client: client}), nil, nil
 	case "composed":
 		var tts composed.Synthesizer
 		switch cf.tts {
@@ -302,7 +314,7 @@ func buildProvider(name string, cf composedFlags) (ports.ConversationProvider, *
 		}
 		comp := composed.New(composed.Options{
 			STT: &composed.Whisper{Bin: cf.whisperBin, Model: cf.whisperModel},
-			LLM: gemini.NewText(gemini.TextOptions{Model: cf.textModel}),
+			LLM: gemini.NewText(gemini.TextOptions{Model: cf.textModel, Client: client}),
 			TTS: tts,
 		})
 		return comp, comp, nil
