@@ -60,6 +60,10 @@ func run() error {
 		"require push-to-talk to send mic audio (on by default for on-stage demos; -ptt=false for always-open)")
 	providerName := flag.String("provider", "live",
 		"conversation provider: 'live' = Gemini Live native audio (premium, for demos); 'composed' = local STT + Gemini Flash text + local TTS (cheap, for dev)")
+	whisperBin := flag.String("whisper-bin", envOr("WHISPER_BIN", composed.DefaultWhisperBin),
+		"whisper.cpp CLI binary for -provider=composed speech-to-text (env WHISPER_BIN)")
+	whisperModel := flag.String("whisper-model", os.Getenv("WHISPER_MODEL"),
+		"path to a whisper.cpp ggml model, e.g. ggml-base.en.bin (env WHISPER_MODEL)")
 	flag.Parse()
 
 	if os.Getenv("GEMINI_API_KEY") == "" && os.Getenv("GOOGLE_API_KEY") == "" {
@@ -131,7 +135,10 @@ func run() error {
 
 	notifier := core.MultiNotifier{hub, st, &logs.Notifier{}}
 
-	provider, comp, err := buildProvider(*providerName)
+	provider, comp, err := buildProvider(*providerName, composedFlags{
+		whisperBin:   *whisperBin,
+		whisperModel: *whisperModel,
+	})
 	if err != nil {
 		return fmt.Errorf("provider: %w", err)
 	}
@@ -254,19 +261,35 @@ func splitHostPort(addr string) (host, port string) {
 	return addr[:i], addr[i+1:]
 }
 
+// composedFlags carries the flags that configure -provider=composed.
+type composedFlags struct {
+	whisperBin   string
+	whisperModel string
+}
+
 // buildProvider constructs the conversation provider named by the
 // -provider flag. The composed provider is also returned concretely so
 // push-to-talk can mark utterance boundaries on it; it is nil for live.
-func buildProvider(name string) (ports.ConversationProvider, *composed.Provider, error) {
+func buildProvider(name string, cf composedFlags) (ports.ConversationProvider, *composed.Provider, error) {
 	switch name {
 	case "", "live":
 		return gemini.New(gemini.Options{}), nil, nil
 	case "composed":
-		comp := composed.New(composed.Options{})
+		comp := composed.New(composed.Options{
+			STT: &composed.Whisper{Bin: cf.whisperBin, Model: cf.whisperModel},
+		})
 		return comp, comp, nil
 	default:
 		return nil, nil, fmt.Errorf("unknown provider %q; want 'live' or 'composed'", name)
 	}
+}
+
+// envOr returns the environment variable key, or def when it is unset.
+func envOr(key, def string) string {
+	if v := os.Getenv(key); v != "" {
+		return v
+	}
+	return def
 }
 
 // buildEventSource constructs the sim or real stream-health source
