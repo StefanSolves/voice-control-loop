@@ -5,7 +5,7 @@ import (
 	"time"
 
 	"voice-control-loop/internal/ports"
-	"voice-control-loop/internal/stats"
+	"voice-control-loop/internal/adapters/stats"
 )
 
 func healthy() string { return stats.StateHealthy }

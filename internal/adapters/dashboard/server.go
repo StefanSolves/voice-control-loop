@@ -8,41 +8,49 @@ import (
 	"io/fs"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
+
+	"voice-control-loop/internal/ports"
 )
 
 //go:embed static
 var staticFS embed.FS
 
-// AnomalyTrigger is the subset of monitor.Monitor the dashboard needs
-// to drive from its "Break stream" button. Defined here so the
-// dashboard package has no monitor dependency.
-type AnomalyTrigger interface {
-	TriggerAnomaly(ctx context.Context, message string)
-}
+var _ ports.OperatorInput = (*Server)(nil)
 
-// MicController is the subset of mic.Gate the dashboard needs to drive
-// from the Hold-to-talk button. Defined here so the dashboard package
-// has no mic dependency.
-type MicController interface {
-	Open()
-	Close()
-}
-
-// Server wires the HTTP routes. Hub and Trigger are required; Addr
-// defaults to :8081 if empty. StreamDir is optional: when set, the
-// server mounts /stream/ serving HLS files from that directory with
-// correct MIME types. Mic is optional: when set, /mic/open and
-// /mic/close are mounted for the Hold-to-talk button.
+// Server wires the HTTP routes. It is two adapters in one HTTP server:
+// its Hub is the SSE Notifier, and the Server itself is an
+// OperatorInput whose "Break stream" button emits an inject-anomaly
+// command into the core.
+//
+// Hub is required; Addr defaults to :8081 if empty. StreamDir is
+// optional: when set, the server mounts /stream/ serving HLS files from
+// that directory with correct MIME types. Mic is optional: when set,
+// /mic/open and /mic/close are mounted for the Hold-to-talk button.
+// Handlers mounts extra routes (e.g. the HTTP operator input).
 type Server struct {
 	Hub       *Hub
-	Trigger   AnomalyTrigger
-	Mic       MicController
+	Mic       ports.PushToTalk
 	Addr      string
 	StreamDir string
 	// PTTEnabled reports to /config whether push-to-talk is required.
 	// When false, the browser hides the Hold-to-talk button.
 	PTTEnabled bool
+	Handlers   map[string]http.Handler
+
+	cmdsOnce sync.Once
+	cmds     chan ports.OperatorCommand
+}
+
+func (s *Server) Name() string { return "dashboard" }
+
+// Commands is the button's command stream.
+func (s *Server) Commands() <-chan ports.OperatorCommand { return s.commands() }
+
+func (s *Server) commands() chan ports.OperatorCommand {
+	s.cmdsOnce.Do(func() { s.cmds = make(chan ports.OperatorCommand, 8) })
+	return s.cmds
 }
 
 // Routes returns the fully configured http.Handler. Kept separate from
@@ -61,6 +69,9 @@ func (s *Server) Routes() http.Handler {
 	mux.HandleFunc("/mic/close", s.handleMicClose)
 	if s.StreamDir != "" {
 		mux.Handle("/stream/", s.hlsHandler())
+	}
+	for pattern, h := range s.Handlers {
+		mux.Handle(pattern, h)
 	}
 	return mux
 }
@@ -201,10 +212,15 @@ func (s *Server) handleAnomaly(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if s.Trigger == nil {
-		http.Error(w, "trigger unavailable", http.StatusServiceUnavailable)
-		return
+	cmd := ports.OperatorCommand{
+		Kind:   ports.CommandInjectAnomaly,
+		Text:   "stream segments arrived out of order (via dashboard)",
+		Source: "dashboard",
 	}
-	s.Trigger.TriggerAnomaly(r.Context(), "stream segments arrived out of order (via dashboard)")
-	w.WriteHeader(http.StatusNoContent)
+	select {
+	case s.commands() <- cmd:
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		http.Error(w, "busy; try again", http.StatusServiceUnavailable)
+	}
 }

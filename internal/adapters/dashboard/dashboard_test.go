@@ -11,9 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
+
+	"voice-control-loop/internal/ports"
+	"voice-control-loop/internal/ports/portstest"
 )
 
 func TestHubBroadcastsToAllSubscribers(t *testing.T) {
@@ -73,18 +75,8 @@ func TestHubDropsForSlowSubscriberWithoutBlocking(t *testing.T) {
 	}
 }
 
-type stubTrigger struct {
-	count atomic.Int32
-	last  atomic.Value // string
-}
-
-func (s *stubTrigger) TriggerAnomaly(ctx context.Context, message string) {
-	s.count.Add(1)
-	s.last.Store(message)
-}
-
 func TestHandleAnomalyRejectsGET(t *testing.T) {
-	s := &Server{Hub: NewHub(), Trigger: &stubTrigger{}}
+	s := &Server{Hub: NewHub()}
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
 
@@ -101,9 +93,8 @@ func TestHandleAnomalyRejectsGET(t *testing.T) {
 	}
 }
 
-func TestHandleAnomalyPostFiresTrigger(t *testing.T) {
-	trig := &stubTrigger{}
-	s := &Server{Hub: NewHub(), Trigger: trig}
+func TestHandleAnomalyPostEmitsInjectCommand(t *testing.T) {
+	s := &Server{Hub: NewHub()}
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
 
@@ -116,18 +107,28 @@ func TestHandleAnomalyPostFiresTrigger(t *testing.T) {
 		b, _ := io.ReadAll(resp.Body)
 		t.Fatalf("POST /anomaly: want 204, got %d (%s)", resp.StatusCode, b)
 	}
-	if got := trig.count.Load(); got != 1 {
-		t.Fatalf("trigger invocations: want 1, got %d", got)
-	}
-	if msg, _ := trig.last.Load().(string); !strings.Contains(msg, "dashboard") {
-		t.Errorf("trigger message should mention dashboard, got %q", msg)
+	select {
+	case cmd := <-s.Commands():
+		if cmd.Kind != ports.CommandInjectAnomaly {
+			t.Fatalf("want inject-anomaly command, got kind %v", cmd.Kind)
+		}
+		if !strings.Contains(cmd.Text, "dashboard") {
+			t.Errorf("command message should mention dashboard, got %q", cmd.Text)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("POST /anomaly should emit an operator command")
 	}
 }
 
-func TestHandleAnomalyWithoutTriggerReturns503(t *testing.T) {
+func TestHandleAnomalyWhenCommandQueueFullReturns503(t *testing.T) {
 	s := &Server{Hub: NewHub()}
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
+	// Nobody drains Commands; fill the buffer so the next press is refused
+	// instead of blocking the HTTP handler.
+	for i := 0; i < cap(s.commands()); i++ {
+		s.commands() <- ports.OperatorCommand{}
+	}
 
 	resp, err := http.Post(srv.URL+"/anomaly", "", nil)
 	if err != nil {
@@ -141,7 +142,7 @@ func TestHandleAnomalyWithoutTriggerReturns503(t *testing.T) {
 
 func TestHandleEventsStreamsAPublishedEvent(t *testing.T) {
 	h := NewHub()
-	s := &Server{Hub: h, Trigger: &stubTrigger{}}
+	s := &Server{Hub: h}
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
 
@@ -221,7 +222,7 @@ func TestHandleEventsStreamsAPublishedEvent(t *testing.T) {
 }
 
 func TestServesIndexHTML(t *testing.T) {
-	s := &Server{Hub: NewHub(), Trigger: &stubTrigger{}}
+	s := &Server{Hub: NewHub()}
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
 
@@ -253,7 +254,7 @@ func TestConfigEndpointReflectsIngestFlag(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Server{Hub: NewHub(), Trigger: &stubTrigger{}, StreamDir: tc.streamDir}
+			s := &Server{Hub: NewHub(), StreamDir: tc.streamDir}
 			srv := httptest.NewServer(s.Routes())
 			defer srv.Close()
 
@@ -286,7 +287,7 @@ func TestConfigEndpointReflectsIngestFlag(t *testing.T) {
 }
 
 func TestStreamRouteAbsentWhenIngestDisabled(t *testing.T) {
-	s := &Server{Hub: NewHub(), Trigger: &stubTrigger{}} // no StreamDir
+	s := &Server{Hub: NewHub()} // no StreamDir
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
 
@@ -309,7 +310,7 @@ func TestHLSHandlerServesManifestWithCorrectMIME(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := &Server{Hub: NewHub(), Trigger: &stubTrigger{}, StreamDir: dir}
+	s := &Server{Hub: NewHub(), StreamDir: dir}
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
 
@@ -340,7 +341,7 @@ func TestHLSHandlerServesSegmentWithCorrectMIME(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s := &Server{Hub: NewHub(), Trigger: &stubTrigger{}, StreamDir: dir}
+	s := &Server{Hub: NewHub(), StreamDir: dir}
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
 
@@ -369,7 +370,7 @@ func TestHLSHandlerRejectsDirectoryTraversal(t *testing.T) {
 	}
 	defer os.Remove(outside)
 
-	s := &Server{Hub: NewHub(), Trigger: &stubTrigger{}, StreamDir: dir}
+	s := &Server{Hub: NewHub(), StreamDir: dir}
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
 
@@ -389,17 +390,10 @@ func TestHLSHandlerRejectsDirectoryTraversal(t *testing.T) {
 // Mic control endpoints
 // ----------------------------------------------------------------------------
 
-type stubMic struct {
-	opens  atomic.Int32
-	closes atomic.Int32
-}
-
-func (m *stubMic) Open()  { m.opens.Add(1) }
-func (m *stubMic) Close() { m.closes.Add(1) }
 
 func TestMicOpenHandlerFiresGate(t *testing.T) {
-	mic := &stubMic{}
-	s := &Server{Hub: NewHub(), Trigger: &stubTrigger{}, Mic: mic}
+	mic := &portstest.PushToTalk{}
+	s := &Server{Hub: NewHub(), Mic: mic}
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
 
@@ -411,17 +405,17 @@ func TestMicOpenHandlerFiresGate(t *testing.T) {
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("want 204, got %d", resp.StatusCode)
 	}
-	if got := mic.opens.Load(); got != 1 {
+	if got, _, _ := mic.Counts(); got != 1 {
 		t.Errorf("Mic.Open: want 1 call, got %d", got)
 	}
-	if got := mic.closes.Load(); got != 0 {
+	if _, got, _ := mic.Counts(); got != 0 {
 		t.Errorf("Mic.Close must not fire from /mic/open; got %d", got)
 	}
 }
 
 func TestMicCloseHandlerFiresGate(t *testing.T) {
-	mic := &stubMic{}
-	s := &Server{Hub: NewHub(), Trigger: &stubTrigger{}, Mic: mic}
+	mic := &portstest.PushToTalk{}
+	s := &Server{Hub: NewHub(), Mic: mic}
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
 
@@ -433,14 +427,14 @@ func TestMicCloseHandlerFiresGate(t *testing.T) {
 	if resp.StatusCode != http.StatusNoContent {
 		t.Fatalf("want 204, got %d", resp.StatusCode)
 	}
-	if got := mic.closes.Load(); got != 1 {
+	if _, got, _ := mic.Counts(); got != 1 {
 		t.Errorf("Mic.Close: want 1 call, got %d", got)
 	}
 }
 
 func TestMicEndpointsRejectGET(t *testing.T) {
-	mic := &stubMic{}
-	s := &Server{Hub: NewHub(), Trigger: &stubTrigger{}, Mic: mic}
+	mic := &portstest.PushToTalk{}
+	s := &Server{Hub: NewHub(), Mic: mic}
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
 
@@ -457,13 +451,13 @@ func TestMicEndpointsRejectGET(t *testing.T) {
 			t.Errorf("GET %s: Allow header should be POST, got %q", path, got)
 		}
 	}
-	if mic.opens.Load() != 0 || mic.closes.Load() != 0 {
+	if opens, closes, _ := mic.Counts(); opens != 0 || closes != 0 {
 		t.Error("GET requests must not drive the mic controller")
 	}
 }
 
 func TestMicEndpointsWithoutControllerReturn503(t *testing.T) {
-	s := &Server{Hub: NewHub(), Trigger: &stubTrigger{}} // no Mic
+	s := &Server{Hub: NewHub()} // no Mic
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
 
@@ -481,7 +475,7 @@ func TestMicEndpointsWithoutControllerReturn503(t *testing.T) {
 
 func TestConfigEndpointIncludesPTTFlag(t *testing.T) {
 	for _, ptt := range []bool{true, false} {
-		s := &Server{Hub: NewHub(), Trigger: &stubTrigger{}, PTTEnabled: ptt}
+		s := &Server{Hub: NewHub(), PTTEnabled: ptt}
 		srv := httptest.NewServer(s.Routes())
 		resp, err := http.Get(srv.URL + "/config")
 		if err != nil {
@@ -505,7 +499,7 @@ func TestConfigEndpointIncludesPTTFlag(t *testing.T) {
 }
 
 func TestServesStaticAssets(t *testing.T) {
-	s := &Server{Hub: NewHub(), Trigger: &stubTrigger{}}
+	s := &Server{Hub: NewHub()}
 	srv := httptest.NewServer(s.Routes())
 	defer srv.Close()
 
@@ -530,5 +524,31 @@ func TestServesStaticAssets(t *testing.T) {
 		if !strings.Contains(string(body), c.contains) {
 			t.Errorf("GET %s: body missing %q", c.path, c.contains)
 		}
+	}
+}
+
+func TestHubNotifyMapsNotificationsToWireEvents(t *testing.T) {
+	h := NewHub()
+	sub, cancel := h.Subscribe()
+	defer cancel()
+
+	h.Notify(ports.Notification{Kind: ports.NoteHealth, Health: &ports.HealthEvent{}})
+	h.Notify(ports.Notification{Kind: ports.NoteProposed, Tool: "setStatus", Args: map[string]any{"state": "live"}})
+
+	select {
+	case ev := <-sub:
+		if ev.Kind != "atlas-proposed" || ev.Tool != "setStatus" || ev.Args["state"] != "live" {
+			t.Fatalf("proposal not mapped onto the wire envelope: %+v", ev)
+		}
+		if ev.TS.IsZero() {
+			t.Error("timestamp should be filled in")
+		}
+	case <-time.After(time.Second):
+		t.Fatal("notification never reached the hub")
+	}
+	select {
+	case ev := <-sub:
+		t.Fatalf("raw health notifications must not reach the browser, got %+v", ev)
+	default:
 	}
 }

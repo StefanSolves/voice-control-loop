@@ -6,7 +6,7 @@ import (
 
 	"voice-control-loop/internal/ports"
 
-	"voice-control-loop/internal/stats"
+	"voice-control-loop/internal/adapters/stats"
 )
 
 // StatsTool is a read-only tool that returns live stream statistics

@@ -1,4 +1,4 @@
-package monitor
+package pacer
 
 import (
 	"context"
@@ -115,7 +115,7 @@ func TestConsumeParsesSSEFramesAndSkipsComments(t *testing.T) {
 			"data: {\"type\":\"duplicated\",\"segmentIndex\":2,\"sequence\":2,\"timestamp\":3,\"detail\":\"duplicate post\"}\n" +
 			"\n")
 
-	pm := NewPacer("", 2*time.Second)
+	pm := New("", 2*time.Second)
 	if err := pm.consume(context.Background(), body); err != nil {
 		t.Fatalf("consume: %v", err)
 	}
@@ -148,7 +148,7 @@ func TestConsumeParsesSSEFramesAndSkipsComments(t *testing.T) {
 }
 
 func TestHandleAnomalyEmitsSelfHealAfterQuietWindow(t *testing.T) {
-	pm := NewPacer("", 60*time.Millisecond)
+	pm := New("", 60*time.Millisecond)
 
 	pm.handleAnomaly("test-anomaly")
 
@@ -178,7 +178,7 @@ func TestHandleAnomalyEmitsSelfHealAfterQuietWindow(t *testing.T) {
 }
 
 func TestHandleAnomalyBurstCollapsesToSingleTransition(t *testing.T) {
-	pm := NewPacer("", 50*time.Millisecond)
+	pm := New("", 50*time.Millisecond)
 
 	// Three anomalies back-to-back. We expect ONE anomaly event (first
 	// transition) and ONE self-heal after the quiet window.
@@ -217,7 +217,7 @@ loop:
 }
 
 func TestNewAnomalyAfterSelfHealEntersDegradedAgain(t *testing.T) {
-	pm := NewPacer("", 40*time.Millisecond)
+	pm := New("", 40*time.Millisecond)
 
 	pm.handleAnomaly("first")
 	drain(t, pm.events, ports.HealthAnomaly)
@@ -235,7 +235,7 @@ func TestNewAnomalyAfterSelfHealEntersDegradedAgain(t *testing.T) {
 }
 
 func TestTriggerAnomalyIsSyntheticAnomaly(t *testing.T) {
-	pm := NewPacer("", 60*time.Millisecond)
+	pm := New("", 60*time.Millisecond)
 	pm.TriggerAnomaly(context.Background(), "")
 
 	select {
@@ -285,7 +285,7 @@ func TestRunEndToEndViaFakeSSE(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	pm := NewPacer(srv.URL, 60*time.Millisecond)
+	pm := New(srv.URL, 60*time.Millisecond)
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 

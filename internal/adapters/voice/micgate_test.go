@@ -1,4 +1,4 @@
-package mic
+package voice
 
 import (
 	"sync/atomic"
@@ -14,7 +14,7 @@ func (c *clock) advance(d time.Duration) { c.t = c.t.Add(d) }
 func fixed(t time.Time) *clock { return &clock{t: t} }
 
 func TestNewPTTModeStartsClosed(t *testing.T) {
-	g := New(Options{Mode: ModePTT})
+	g := NewGate(GateOptions{Mode: ModePTT})
 	if g.PTTOpen() {
 		t.Fatal("ModePTT mic must start closed; stage demos cannot send audience chatter on launch")
 	}
@@ -24,7 +24,7 @@ func TestNewPTTModeStartsClosed(t *testing.T) {
 }
 
 func TestNewAlwaysOpenStartsOpen(t *testing.T) {
-	g := New(Options{Mode: ModeAlwaysOpen})
+	g := NewGate(GateOptions{Mode: ModeAlwaysOpen})
 	if !g.PTTOpen() {
 		t.Fatal("ModeAlwaysOpen must report PTT as always open")
 	}
@@ -34,7 +34,7 @@ func TestNewAlwaysOpenStartsOpen(t *testing.T) {
 }
 
 func TestOpenCloseTransitionsForwardingInPTTMode(t *testing.T) {
-	g := New(Options{Mode: ModePTT})
+	g := NewGate(GateOptions{Mode: ModePTT})
 	if g.ShouldForward() {
 		t.Fatal("precondition: must start closed")
 	}
@@ -49,7 +49,7 @@ func TestOpenCloseTransitionsForwardingInPTTMode(t *testing.T) {
 }
 
 func TestOpenCloseAreNoOpsInAlwaysOpenMode(t *testing.T) {
-	g := New(Options{Mode: ModeAlwaysOpen})
+	g := NewGate(GateOptions{Mode: ModeAlwaysOpen})
 	g.Close()
 	if !g.ShouldForward() {
 		t.Error("Close must be a no-op in AlwaysOpen; gate must stay open")
@@ -61,7 +61,7 @@ func TestOpenCloseAreNoOpsInAlwaysOpenMode(t *testing.T) {
 }
 
 func TestToggleFlipsPTT(t *testing.T) {
-	g := New(Options{Mode: ModePTT})
+	g := NewGate(GateOptions{Mode: ModePTT})
 	if !g.Toggle() {
 		t.Error("first toggle must open")
 	}
@@ -79,7 +79,7 @@ func TestToggleFlipsPTT(t *testing.T) {
 func TestToggleReturnsTrueInAlwaysOpenMode(t *testing.T) {
 	// Semantics: in always-open mode Toggle is a no-op and reports the
 	// effective "always open" state.
-	g := New(Options{Mode: ModeAlwaysOpen})
+	g := NewGate(GateOptions{Mode: ModeAlwaysOpen})
 	if !g.Toggle() {
 		t.Error("Toggle in AlwaysOpen should report true (always permitted)")
 	}
@@ -87,7 +87,7 @@ func TestToggleReturnsTrueInAlwaysOpenMode(t *testing.T) {
 
 func TestHalfDuplexSuppressesEvenWithPTTOpen(t *testing.T) {
 	c := fixed(time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC))
-	g := New(Options{
+	g := NewGate(GateOptions{
 		Mode:            ModePTT,
 		HalfDuplexGrace: 300 * time.Millisecond,
 		Now:             c.now,
@@ -117,7 +117,7 @@ func TestHalfDuplexSuppressesEvenWithPTTOpen(t *testing.T) {
 
 func TestHalfDuplexAppliesInAlwaysOpenToo(t *testing.T) {
 	c := fixed(time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC))
-	g := New(Options{
+	g := NewGate(GateOptions{
 		Mode:            ModeAlwaysOpen,
 		HalfDuplexGrace: 300 * time.Millisecond,
 		Now:             c.now,
@@ -136,7 +136,7 @@ func TestNotifyAtlasSpokeExtendsWindow(t *testing.T) {
 	// Repeated speaker chunks must keep refreshing the suppression
 	// window; otherwise mid-sentence pauses would unmute the mic.
 	c := fixed(time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC))
-	g := New(Options{
+	g := NewGate(GateOptions{
 		Mode:            ModePTT,
 		HalfDuplexGrace: 300 * time.Millisecond,
 		Now:             c.now,
@@ -163,7 +163,7 @@ func TestObserverFiresOnPTTTransitionOnly(t *testing.T) {
 	var opens, closes atomic.Int32
 	var lastReason atomic.Value // string
 
-	g := New(Options{
+	g := NewGate(GateOptions{
 		Mode: ModePTT,
 		Observer: func(open bool, reason string) {
 			if open {
@@ -209,7 +209,7 @@ func TestObserverFiresOnPTTTransitionOnly(t *testing.T) {
 
 func TestStateSnapshotIncludesAllSignals(t *testing.T) {
 	c := fixed(time.Date(2026, 10, 9, 12, 0, 0, 0, time.UTC))
-	g := New(Options{Mode: ModePTT, HalfDuplexGrace: 300 * time.Millisecond, Now: c.now})
+	g := NewGate(GateOptions{Mode: ModePTT, HalfDuplexGrace: 300 * time.Millisecond, Now: c.now})
 
 	s := g.State()
 	if s.Mode != ModePTT || s.PTTOpen || s.HalfDuplexActive || s.Forwarding {

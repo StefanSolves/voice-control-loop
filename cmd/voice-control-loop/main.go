@@ -13,16 +13,19 @@ import (
 	"syscall"
 	"time"
 
+	"voice-control-loop/internal/adapters/dashboard"
 	"voice-control-loop/internal/adapters/gemini"
-	"voice-control-loop/internal/audio"
+	"voice-control-loop/internal/adapters/httpinput"
+	"voice-control-loop/internal/adapters/ingest"
+	"voice-control-loop/internal/adapters/keyboard"
+	"voice-control-loop/internal/adapters/logs"
+	"voice-control-loop/internal/adapters/pacer"
+	"voice-control-loop/internal/adapters/sim"
+	"voice-control-loop/internal/adapters/stats"
+	"voice-control-loop/internal/adapters/tools"
+	"voice-control-loop/internal/adapters/voice"
 	"voice-control-loop/internal/core"
-	"voice-control-loop/internal/dashboard"
-	"voice-control-loop/internal/ingest"
-	"voice-control-loop/internal/mic"
-	"voice-control-loop/internal/monitor"
 	"voice-control-loop/internal/ports"
-	"voice-control-loop/internal/stats"
-	"voice-control-loop/internal/tools"
 )
 
 const monitorRecoverAfter = 2 * time.Second
@@ -33,13 +36,6 @@ const monitorRecoverAfter = 2 * time.Second
 // elapsed) rather than being driven by individual pacer `received`
 // events; incident counts remain exact.
 const segmentTickEvery = time.Second
-
-// eventSource is what main needs from either monitor: an EventSource
-// that also accepts injected anomalies (keyboard, dashboard button).
-type eventSource interface {
-	ports.EventSource
-	ports.AnomalyTrigger
-}
 
 func main() {
 	if err := run(); err != nil {
@@ -130,63 +126,56 @@ func run() error {
 		}},
 	)
 
-	notifier := core.MultiNotifier{hub, st}
+	notifier := core.MultiNotifier{hub, st, &logs.Notifier{}}
 
-	// Audio isolation gate for on-stage demos: PTT + half-duplex.
-	micMode := mic.ModePTT
-	if !*pttEnabled {
-		micMode = mic.ModeAlwaysOpen
-	}
-	micGate := mic.New(mic.Options{
-		Mode: micMode,
+	// Voice: mic -> PTT/half-duplex gate -> brain, brain -> speaker.
+	vox, err := voice.Start(ctx, voice.Options{
+		PTT: *pttEnabled,
 		Observer: func(open bool, reason string) {
 			stateStr := "closed"
 			if open {
 				stateStr = "open"
 			}
-			log.Printf("[mic] %s (%s)", stateStr, reason)
 			notifier.Notify(ports.Notification{Kind: ports.NoteMicState, State: stateStr, Message: reason})
 		},
 	})
-	if micMode == mic.ModePTT {
+	if err != nil {
+		return err
+	}
+	if *pttEnabled {
 		log.Printf("[mic] push-to-talk ENABLED; mic starts closed. Press 'm' in the terminal or hold the Talk button in the dashboard.")
 	} else {
 		log.Printf("[mic] push-to-talk DISABLED; mic always open (half-duplex still suppresses while Atlas speaks).")
 	}
 
-	_, micOut, err := audio.StartCapture(ctx)
-	if err != nil {
-		return fmt.Errorf("mic: %w", err)
+	// Typed operator utterances over HTTP, mounted on the dashboard.
+	say := httpinput.New()
+
+	// Dashboard HTTP server: SSE Notifier (hub) + button OperatorInput.
+	dash := &dashboard.Server{
+		Hub:        hub,
+		Mic:        vox,
+		Addr:       *dashAddr,
+		StreamDir:  streamDir,
+		PTTEnabled: *pttEnabled,
+		Handlers:   map[string]http.Handler{"/operator/say": say},
 	}
-	player, spkIn, err := audio.StartPlayback(ctx)
-	if err != nil {
-		return fmt.Errorf("speaker: %w", err)
-	}
-	voiceIn := newMicInput(ctx, micOut, micGate)
-	speaker := &speakerSink{ctx: ctx, player: player, in: spkIn, gate: micGate}
+
+	keys := keyboard.New(vox, cancel)
 
 	agent := core.New(core.Config{
 		Provider:          gemini.New(gemini.Options{}),
 		Tools:             registry,
 		Sources:           []ports.EventSource{src},
-		Inputs:            []ports.OperatorInput{voiceIn},
+		Inputs:            []ports.OperatorInput{vox, dash, say, keys},
 		Notifier:          notifier,
-		Audio:             speaker,
+		Audio:             vox,
 		Store:             store,
 		SystemInstruction: systemInstruction,
 		Prompts:           prompts,
 		HeartbeatEvery:    *heartbeatInterval,
 	})
 
-	// Dashboard HTTP server.
-	dash := &dashboard.Server{
-		Hub:        hub,
-		Trigger:    src,
-		Mic:        micGate,
-		Addr:       *dashAddr,
-		StreamDir:  streamDir,
-		PTTEnabled: *pttEnabled,
-	}
 	go func() {
 		log.Printf("[dashboard] http://localhost%s", *dashAddr)
 		if err := dash.Start(ctx); err != nil && err != http.ErrServerClosed {
@@ -201,13 +190,12 @@ func run() error {
 		log.Printf("[heartbeat] disabled (-heartbeat 0)")
 	}
 
-	// Raw-mode keypress handling for 'b' = anomaly, 'q' / Ctrl-C = quit.
-	restoreTerm, err := enterRawMode()
+	// Raw-mode keypresses: 'b' = anomaly, 'm' = PTT, 'q' / Ctrl-C = quit.
+	restoreTerm, err := keys.Start(ctx)
 	if err != nil {
 		log.Printf("[keys] terminal raw mode unavailable (%v); keypress trigger disabled, Ctrl-C still works", err)
 	} else {
 		defer restoreTerm()
-		go watchKeys(ctx, cancel, src, micGate)
 	}
 
 	log.Printf("ready: 'm' toggles mic (PTT), 'b' simulates anomaly. dashboard at http://localhost%s. 'q' or Ctrl-C to quit.", *dashAddr)
@@ -217,59 +205,6 @@ func run() error {
 	log.Printf("shutting down")
 	return nil
 }
-
-// micInput bridges the malgo capture channel to the OperatorInput port,
-// dropping frames the mic gate does not forward.
-type micInput struct{ out chan ports.OperatorCommand }
-
-func newMicInput(ctx context.Context, frames <-chan []byte, gate *mic.Gate) *micInput {
-	m := &micInput{out: make(chan ports.OperatorCommand, 16)}
-	go func() {
-		for {
-			select {
-			case <-ctx.Done():
-				return
-			case chunk, ok := <-frames:
-				if !ok {
-					return
-				}
-				if !gate.ShouldForward() {
-					continue
-				}
-				select {
-				case m.out <- ports.OperatorCommand{Kind: ports.CommandAudio, Audio: chunk}:
-				case <-ctx.Done():
-					return
-				}
-			}
-		}
-	}()
-	return m
-}
-
-func (m *micInput) Name() string                           { return "voice" }
-func (m *micInput) Commands() <-chan ports.OperatorCommand { return m.out }
-
-// speakerSink bridges the AudioSink port to malgo playback. Every chunk
-// refreshes the half-duplex window so Atlas cannot self-interrupt.
-type speakerSink struct {
-	ctx    context.Context
-	player *audio.Playback
-	in     chan<- []byte
-	gate   *mic.Gate
-}
-
-func (s *speakerSink) PlayAudio(pcm []byte) error {
-	s.gate.NotifyAtlasSpoke()
-	select {
-	case s.in <- pcm:
-		return nil
-	case <-s.ctx.Done():
-		return s.ctx.Err()
-	}
-}
-
-func (s *speakerSink) FlushAudio() { s.player.Flush() }
 
 // printOBSSetup logs the exact OBS stream settings to use when ingest
 // is enabled. Printed once at startup so it's visible without needing
@@ -299,17 +234,17 @@ func splitHostPort(addr string) (host, port string) {
 
 // buildEventSource constructs the sim or real stream-health source
 // based on the -source flag.
-func buildEventSource(source, streamURL string) (eventSource, string, error) {
+func buildEventSource(source, streamURL string) (ports.EventSource, string, error) {
 	switch source {
 	case "", "sim":
-		return monitor.New(monitorRecoverAfter),
+		return sim.New(monitorRecoverAfter),
 			"simulated monitor (sim); press 'b' or dashboard button to trigger an anomaly", nil
 	case "real":
 		if streamURL == "" {
 			return nil, "", errors.New("-source=real requires -stream-url to be set")
 		}
 		label := "real monitor (pacer SSE at " + streamURL + "/api/pacer/events); 'b' and dashboard button inject synthetic anomalies"
-		return monitor.NewPacer(streamURL, monitorRecoverAfter), label, nil
+		return pacer.New(streamURL, monitorRecoverAfter), label, nil
 	default:
 		return nil, "", fmt.Errorf("unknown source %q; want 'sim' or 'real'", source)
 	}

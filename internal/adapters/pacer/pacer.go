@@ -1,4 +1,6 @@
-package monitor
+// Package pacer is the real stream-health EventSource: it subscribes to
+// the hls-orchestrator pacer SSE feed.
+package pacer
 
 import (
 	"bufio"
@@ -15,10 +17,10 @@ import (
 	"voice-control-loop/internal/ports"
 )
 
-// PacerMonitor is a real stream-health monitor that subscribes to the
+// Source is a real stream-health monitor that subscribes to the
 // hls-orchestrator pacer SSE feed (GET {streamURL}/api/pacer/events)
 // and emits the same ports.HealthEvent shape (anomaly / recovered) that
-// the simulated Monitor emits. Downstream code (stats, gate, dashboard)
+// the simulated source emits. Downstream code (stats, gate, dashboard)
 // does not know which source is attached.
 //
 // Health classification:
@@ -29,7 +31,7 @@ import (
 // anomaly arrives for QuietDuration, the monitor transitions to
 // SelfHealed. This mirrors the simulated monitor's auto-recovery
 // semantics so downstream behaviour is identical.
-type PacerMonitor struct {
+type Source struct {
 	events chan ports.HealthEvent
 
 	streamURL     string
@@ -49,11 +51,11 @@ type PacerMonitor struct {
 // "http://localhost:3000"). quietDuration is how long the monitor
 // waits with no new anomaly before declaring the pipeline self-healed.
 // Zero or negative values default to 2 seconds, matching the simulator.
-func NewPacer(streamURL string, quietDuration time.Duration) *PacerMonitor {
+func New(streamURL string, quietDuration time.Duration) *Source {
 	if quietDuration <= 0 {
 		quietDuration = 2 * time.Second
 	}
-	return &PacerMonitor{
+	return &Source{
 		events:        make(chan ports.HealthEvent, 16),
 		streamURL:     strings.TrimRight(streamURL, "/"),
 		quietDuration: quietDuration,
@@ -69,7 +71,7 @@ func NewPacer(streamURL string, quietDuration time.Duration) *PacerMonitor {
 // State returns the current state atomically. Matches the simulated
 // Monitor's method so stats and other callers can treat sources
 // interchangeably.
-func (p *PacerMonitor) State() ports.HealthState {
+func (p *Source) State() ports.HealthState {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	return p.state
@@ -80,7 +82,7 @@ func (p *PacerMonitor) State() ports.HealthState {
 // "Break stream" button and 'b' key still work as demo conveniences,
 // documented in the README. For a real deployment, toggle chaos in the
 // hls-orchestrator UI instead.
-func (p *PacerMonitor) TriggerAnomaly(_ context.Context, message string) {
+func (p *Source) TriggerAnomaly(_ context.Context, message string) {
 	if message == "" {
 		message = "manual anomaly (demo-only trigger in real-source mode)"
 	}
@@ -88,18 +90,18 @@ func (p *PacerMonitor) TriggerAnomaly(_ context.Context, message string) {
 }
 
 var (
-	_ ports.EventSource    = (*PacerMonitor)(nil)
-	_ ports.AnomalyTrigger = (*PacerMonitor)(nil)
+	_ ports.EventSource    = (*Source)(nil)
+	_ ports.AnomalyTrigger = (*Source)(nil)
 )
 
-func (p *PacerMonitor) Name() string { return "pacer" }
+func (p *Source) Name() string { return "pacer" }
 
 // Events is the stream of health transitions.
-func (p *PacerMonitor) Events() <-chan ports.HealthEvent { return p.events }
+func (p *Source) Events() <-chan ports.HealthEvent { return p.events }
 
 // Run blocks until ctx is cancelled, consuming the pacer SSE feed and
 // retrying on connection drops. It always returns nil.
-func (p *PacerMonitor) Run(ctx context.Context) error {
+func (p *Source) Run(ctx context.Context) error {
 	for {
 		if err := p.streamOnce(ctx); err != nil {
 			if ctx.Err() != nil {
@@ -120,7 +122,7 @@ func (p *PacerMonitor) Run(ctx context.Context) error {
 	}
 }
 
-func (p *PacerMonitor) streamOnce(ctx context.Context) error {
+func (p *Source) streamOnce(ctx context.Context) error {
 	url := p.streamURL + "/api/pacer/events"
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
@@ -146,7 +148,7 @@ func (p *PacerMonitor) streamOnce(ctx context.Context) error {
 // consume reads SSE frames from body, assembles data lines into
 // JSON payloads, and dispatches each payload. Comment lines (:...) and
 // non-data lines are ignored.
-func (p *PacerMonitor) consume(ctx context.Context, body io.Reader) error {
+func (p *Source) consume(ctx context.Context, body io.Reader) error {
 	scanner := bufio.NewScanner(body)
 	// Status frames can carry a large segments array; raise the token limit.
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
@@ -226,14 +228,14 @@ func classifyFrame(payload string) (frameClassification, string) {
 	}
 }
 
-func (p *PacerMonitor) handleFrame(payload string) {
+func (p *Source) handleFrame(payload string) {
 	kind, msg := classifyFrame(payload)
 	if kind == classAnomaly {
 		p.handleAnomaly(msg)
 	}
 }
 
-func (p *PacerMonitor) handleAnomaly(message string) {
+func (p *Source) handleAnomaly(message string) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.state != ports.HealthDegraded {
@@ -249,7 +251,7 @@ func (p *PacerMonitor) handleAnomaly(message string) {
 	p.quietTimer = time.AfterFunc(p.quietDuration, func() { p.quietTimerFired(gen) })
 }
 
-func (p *PacerMonitor) quietTimerFired(gen int) {
+func (p *Source) quietTimerFired(gen int) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	// A newer anomaly may have advanced the generation while this
@@ -268,7 +270,7 @@ func (p *PacerMonitor) quietTimerFired(gen int) {
 	})
 }
 
-func (p *PacerMonitor) emit(e ports.HealthEvent) {
+func (p *Source) emit(e ports.HealthEvent) {
 	select {
 	case p.events <- e:
 	default:

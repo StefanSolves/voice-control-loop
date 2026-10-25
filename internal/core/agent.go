@@ -211,7 +211,6 @@ func (a *Agent) Run(ctx context.Context) error {
 			return nil
 		case ev, ok := <-events:
 			if !ok {
-				log.Printf("[core] %s conversation ended", a.provider.Name())
 				a.logNote("system", ports.LevelWarn, a.provider.Name()+" conversation ended")
 				events = nil
 				continue
@@ -345,7 +344,6 @@ func (a *Agent) handleHealth(e ports.HealthEvent) {
 		prompt := a.cfg.Prompts.recovery(a.lastAnomaly, e.Message)
 		a.lastAnomaly = ""
 		if err := a.provider.SendText(prompt); err != nil {
-			log.Printf("[watcher] send text: %v", err)
 			a.logNote("system", ports.LevelError, "send text: "+err.Error())
 		} else {
 			a.logNote("system", ports.LevelInfo, "injected self-heal narration prompt")
@@ -383,17 +381,14 @@ func (a *Agent) heartbeatTick() {
 		if a.tracker.ProposalPending() {
 			reason = "proposal pending"
 		}
-		log.Printf("[heartbeat] deferred (%s)", reason)
 		a.logNote("system", ports.LevelInfo, "heartbeat deferred: "+reason)
 		return
 	}
 	if err := a.provider.SendText(a.cfg.Prompts.heartbeat()); err != nil {
-		log.Printf("[heartbeat] send text: %v", err)
 		a.logNote("system", ports.LevelError, "heartbeat send failed: "+err.Error())
 		return
 	}
 	a.tracker.Touch()
-	log.Printf("[heartbeat] injected status-update prompt")
 	a.logNote("system", ports.LevelInfo, "heartbeat: requested status update")
 }
 

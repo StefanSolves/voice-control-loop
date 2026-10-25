@@ -1,9 +1,9 @@
-// Package monitor is a toy stream-health state machine used by P3a to
-// simulate a self-healing origin. A real deployment would plug in HLS
+// Package sim is the simulated stream-health EventSource: a toy state
+// machine that fakes a self-healing origin. A real deployment would plug in HLS
 // manifest polling, segment timestamp checks, origin failover signals,
 // etc. For the demo we fake one anomaly type (segments arriving out of
 // order) and one automatic recovery.
-package monitor
+package sim
 
 import (
 	"context"
@@ -14,9 +14,9 @@ import (
 	"voice-control-loop/internal/ports"
 )
 
-// Monitor transitions healthy -> degraded on TriggerAnomaly and
+// Source transitions healthy -> degraded on TriggerAnomaly and
 // degraded -> self-healed automatically after recoverAfter.
-type Monitor struct {
+type Source struct {
 	events chan ports.HealthEvent
 
 	recoverAfter time.Duration
@@ -26,10 +26,10 @@ type Monitor struct {
 	state ports.HealthState
 }
 
-// New constructs a Monitor in ports.HealthHealthy. recoverAfter is how long
+// New constructs a Source in ports.HealthHealthy. recoverAfter is how long
 // the degraded state lasts before the automatic self-heal fires.
-func New(recoverAfter time.Duration) *Monitor {
-	return &Monitor{
+func New(recoverAfter time.Duration) *Source {
+	return &Source{
 		events:       make(chan ports.HealthEvent, 8),
 		recoverAfter: recoverAfter,
 		now:          time.Now,
@@ -38,24 +38,24 @@ func New(recoverAfter time.Duration) *Monitor {
 }
 
 var (
-	_ ports.EventSource    = (*Monitor)(nil)
-	_ ports.AnomalyTrigger = (*Monitor)(nil)
+	_ ports.EventSource    = (*Source)(nil)
+	_ ports.AnomalyTrigger = (*Source)(nil)
 )
 
-func (m *Monitor) Name() string { return "sim" }
+func (m *Source) Name() string { return "sim" }
 
 // Run has no background work: the simulator is driven entirely by
 // TriggerAnomaly. It blocks until ctx is done to satisfy EventSource.
-func (m *Monitor) Run(ctx context.Context) error {
+func (m *Source) Run(ctx context.Context) error {
 	<-ctx.Done()
 	return nil
 }
 
 // Events is the stream of health transitions.
-func (m *Monitor) Events() <-chan ports.HealthEvent { return m.events }
+func (m *Source) Events() <-chan ports.HealthEvent { return m.events }
 
 // State returns the current state atomically.
-func (m *Monitor) State() ports.HealthState {
+func (m *Source) State() ports.HealthState {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.state
@@ -64,7 +64,7 @@ func (m *Monitor) State() ports.HealthState {
 // TriggerAnomaly moves the monitor from healthy (or self-healed) to
 // degraded, emits an anomaly event, and schedules a self-heal after
 // recoverAfter. If already degraded, the call is ignored.
-func (m *Monitor) TriggerAnomaly(ctx context.Context, message string) {
+func (m *Source) TriggerAnomaly(ctx context.Context, message string) {
 	m.mu.Lock()
 	if m.state == ports.HealthDegraded {
 		m.mu.Unlock()
@@ -88,7 +88,7 @@ func (m *Monitor) TriggerAnomaly(ctx context.Context, message string) {
 	}()
 }
 
-func (m *Monitor) selfHeal() {
+func (m *Source) selfHeal() {
 	m.mu.Lock()
 	if m.state != ports.HealthDegraded {
 		m.mu.Unlock()
@@ -99,7 +99,7 @@ func (m *Monitor) selfHeal() {
 	m.emit(ports.HealthEvent{Kind: ports.HealthRecovered, Message: "pipeline self-healed, playback stable", When: m.now()})
 }
 
-func (m *Monitor) emit(e ports.HealthEvent) {
+func (m *Source) emit(e ports.HealthEvent) {
 	select {
 	case m.events <- e:
 	default:

@@ -1,22 +1,4 @@
-// Package mic implements the audio-isolation gate that sits between
-// the microphone capture goroutine and the Gemini Live session.
-//
-// Two independent signals combine to decide whether a captured frame
-// is forwarded:
-//
-//  1. Push-to-talk (PTT): when enabled, frames only flow while the
-//     operator is actively "holding" the mic open (terminal key
-//     toggle, dashboard button, or any future hardware control).
-//     Default on so a conference-stage room microphone cannot send
-//     stray audience chatter into the model.
-//
-//  2. Half-duplex: whenever Atlas is speaking, the gate suppresses
-//     the mic for a short grace window after the last speaker frame.
-//     This stops the model from hearing its own voice through the room
-//     speakers and self-interrupting. Honored regardless of PTT.
-//
-// All methods are safe for concurrent use.
-package mic
+package voice
 
 import (
 	"sync"
@@ -51,8 +33,8 @@ func (m Mode) String() string {
 // speaker tail doesn't bleed back into the mic.
 const DefaultHalfDuplexGrace = 300 * time.Millisecond
 
-// State is a snapshot of the gate's observable state.
-type State struct {
+// GateState is a snapshot of the gate's observable state.
+type GateState struct {
 	Mode             Mode
 	PTTOpen          bool
 	HalfDuplexActive bool
@@ -67,8 +49,8 @@ type State struct {
 // invisible to the operator.
 type Observer func(open bool, reason string)
 
-// Options configures a new Gate.
-type Options struct {
+// GateOptions configures a new Gate.
+type GateOptions struct {
 	// Mode defaults to ModePTT.
 	Mode Mode
 	// HalfDuplexGrace defaults to DefaultHalfDuplexGrace.
@@ -79,7 +61,23 @@ type Options struct {
 	Observer Observer
 }
 
-// Gate is the mic-isolation gate. Zero value is not valid; use New.
+// Gate is the audio-isolation gate between mic capture and the brain.
+// Two independent signals combine to decide whether a captured frame
+// is forwarded:
+//
+//  1. Push-to-talk (PTT): when enabled, frames only flow while the
+//     operator is actively "holding" the mic open (terminal key
+//     toggle, dashboard button, or any future hardware control).
+//     Default on so a conference-stage room microphone cannot send
+//     stray audience chatter into the model.
+//
+//  2. Half-duplex: whenever Atlas is speaking, the gate suppresses
+//     the mic for a short grace window after the last speaker frame.
+//     This stops the model from hearing its own voice through the room
+//     speakers and self-interrupting. Honored regardless of PTT.
+//
+// All methods are safe for concurrent use. Zero value is not valid;
+// use NewGate.
 type Gate struct {
 	mode    Mode
 	grace   time.Duration
@@ -91,9 +89,9 @@ type Gate struct {
 	halfDuplexUntil time.Time
 }
 
-// New returns a Gate initialised from opts. In ModePTT the mic starts
+// NewGate returns a Gate initialised from opts. In ModePTT the mic starts
 // closed; in ModeAlwaysOpen it starts open.
-func New(opts Options) *Gate {
+func NewGate(opts GateOptions) *Gate {
 	grace := opts.HalfDuplexGrace
 	if grace <= 0 {
 		grace = DefaultHalfDuplexGrace
@@ -122,15 +120,15 @@ func (g *Gate) PTTOpen() bool {
 	return g.pttOpen
 }
 
-// State returns a snapshot of the current signals and the derived
+// GateState returns a snapshot of the current signals and the derived
 // forwarding decision.
-func (g *Gate) State() State {
+func (g *Gate) State() GateState {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	now := g.nowFn()
 	hd := now.Before(g.halfDuplexUntil)
 	fw := g.pttOpen && !hd
-	return State{
+	return GateState{
 		Mode:             g.mode,
 		PTTOpen:          g.pttOpen,
 		HalfDuplexActive: hd,
@@ -139,7 +137,7 @@ func (g *Gate) State() State {
 }
 
 // ShouldForward reports whether a mic frame received NOW would be
-// forwarded to the Gemini Live session. Combines PTT and half-duplex
+// forwarded to the brain. Combines PTT and half-duplex
 // signals. Lock-free hot path for the mic-forward goroutine.
 func (g *Gate) ShouldForward() bool {
 	g.mu.Lock()

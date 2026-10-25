@@ -1,4 +1,4 @@
-package audio
+package voice
 
 import (
 	"context"
@@ -15,7 +15,7 @@ const (
 
 // Playback owns a malgo output device and drains PCM chunks pushed onto
 // its input channel. Expected format: 24 kHz mono signed 16-bit
-// little-endian PCM (the Gemini Live native output format).
+// little-endian PCM (the ConversationProvider audio-out format).
 type Playback struct {
 	mctx   *malgo.AllocatedContext
 	device *malgo.Device
