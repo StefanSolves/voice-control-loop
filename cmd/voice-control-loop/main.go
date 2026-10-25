@@ -66,6 +66,12 @@ func run() error {
 		"whisper.cpp CLI binary for -provider=composed speech-to-text (env WHISPER_BIN)")
 	whisperModel := flag.String("whisper-model", os.Getenv("WHISPER_MODEL"),
 		"path to a whisper.cpp ggml model, e.g. ggml-base.en.bin (env WHISPER_MODEL)")
+	ttsName := flag.String("tts", "say",
+		"text-to-speech for -provider=composed: 'say' (macOS, zero setup) or 'piper'")
+	piperBin := flag.String("piper-bin", envOr("PIPER_BIN", composed.DefaultPiperBin),
+		"piper binary for -tts=piper (env PIPER_BIN)")
+	piperVoice := flag.String("piper-voice", os.Getenv("PIPER_VOICE"),
+		"path to a Piper .onnx voice for -tts=piper (env PIPER_VOICE)")
 	flag.Parse()
 
 	if os.Getenv("GEMINI_API_KEY") == "" && os.Getenv("GOOGLE_API_KEY") == "" {
@@ -141,6 +147,9 @@ func run() error {
 		textModel:    *textModel,
 		whisperBin:   *whisperBin,
 		whisperModel: *whisperModel,
+		tts:          *ttsName,
+		piperBin:     *piperBin,
+		piperVoice:   *piperVoice,
 	})
 	if err != nil {
 		return fmt.Errorf("provider: %w", err)
@@ -269,6 +278,9 @@ type composedFlags struct {
 	textModel    string
 	whisperBin   string
 	whisperModel string
+	tts          string
+	piperBin     string
+	piperVoice   string
 }
 
 // buildProvider constructs the conversation provider named by the
@@ -279,9 +291,19 @@ func buildProvider(name string, cf composedFlags) (ports.ConversationProvider, *
 	case "", "live":
 		return gemini.New(gemini.Options{}), nil, nil
 	case "composed":
+		var tts composed.Synthesizer
+		switch cf.tts {
+		case "", "say":
+			tts = &composed.Say{}
+		case "piper":
+			tts = &composed.Piper{Bin: cf.piperBin, Voice: cf.piperVoice}
+		default:
+			return nil, nil, fmt.Errorf("unknown tts %q; want 'say' or 'piper'", cf.tts)
+		}
 		comp := composed.New(composed.Options{
 			STT: &composed.Whisper{Bin: cf.whisperBin, Model: cf.whisperModel},
 			LLM: gemini.NewText(cf.textModel),
+			TTS: tts,
 		})
 		return comp, comp, nil
 	default:
