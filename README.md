@@ -81,7 +81,7 @@ Composed-mode flags (ignored with `-provider=live`):
 | `-piper-bin` | `PIPER_BIN` | `piper` | Piper binary (only with `-tts=piper`) |
 | `-piper-voice` | `PIPER_VOICE` | (none) | Piper `.onnx` voice; its `.onnx.json` must sit next to it |
 
-The API key is the same `GEMINI_API_KEY` as Live mode (shell env or `.env`, see Setup).
+The API key is the same `GEMINI_API_KEY` as Live mode (shell env or `.env`, see Setup), or use `-backend=vertex` with ADC (see [Vertex AI backend](#vertex-ai-backend)).
 
 ### Installing the local stages
 
@@ -109,6 +109,39 @@ Missing pieces never crash the app. At startup the composed provider checks each
 5. Each reply is synthesised by `say` / Piper, resampled to 24 kHz and played through the normal speaker path, with the half-duplex mic gate still applied.
 
 Push-to-talk is what ends a turn, so `-provider=composed` forces `-ptt` on.
+
+## Vertex AI backend
+
+Some GCP projects (including the org-governed Atlas AI Agent project) block plain Gemini API keys. `-backend=vertex` routes every genai call through Vertex AI instead, authenticated with **Application Default Credentials (ADC)** and billed to that project's credits. No `GEMINI_API_KEY` is needed or used.
+
+| Flag | Env | Default | Meaning |
+|---|---|---|---|
+| `-backend` | `GOOGLE_GENAI_USE_VERTEXAI=true` selects `vertex` | `gemini` | `gemini` = Gemini API + API key (unchanged); `vertex` = Vertex AI + ADC |
+| `-gcp-project` | `GOOGLE_CLOUD_PROJECT` | (none) | project id billed for Vertex; required with `-backend=vertex` |
+| `-gcp-location` | `GOOGLE_CLOUD_LOCATION` | `global` | Vertex location |
+
+One-time setup:
+
+```sh
+gcloud services enable aiplatform.googleapis.com --project atlas-ai-agent-512712
+gcloud auth application-default login
+gcloud auth application-default set-quota-project atlas-ai-agent-512712
+```
+
+Run (composed mode, the priority on Vertex):
+
+```sh
+go run ./cmd/voice-control-loop -backend=vertex -gcp-project atlas-ai-agent-512712 \
+  -provider=composed -heartbeat 0 -whisper-model ~/whisper-models/ggml-base.en.bin
+```
+
+Startup logs the active backend, e.g. `[backend] vertex (project=atlas-ai-agent-512712, location=global, auth=ADC)`. A missing project id fails fast with a clear message. If an API key is still exported in your shell, the SDK prints a warning that the explicit project/location takes precedence and ignores the key.
+
+Notes:
+
+- Both providers share one genai client constructor (`internal/adapters/gemini/client.go`), so the backend applies to Live and to the composed provider's Flash text brain alike. Model flags are unchanged (`-text-model` defaults to `gemini-3.8-flash`).
+- **Live on Vertex is best-effort.** If the Live model is not offered in the chosen location, the app logs a clear error, keeps running (dashboard, monitor) without a conversation, and suggests `-provider=composed` or another `-gcp-location`.
+- `403 ... aiplatform.googleapis.com has not been used in project ... or it is disabled` means the first setup step has not been done (or has not propagated yet; wait a few minutes).
 
 ## IMPORTANT: wear headphones
 
@@ -302,6 +335,7 @@ go test ./...
 - `internal/stats/stats_test.go` — 7 cases: initial snapshot, uptime tracks clock, tick increments only while healthy, anomaly bumps incident counter + timestamp, zero-time anomaly falls back to clock, self-heal is a no-op for the incident counter, defensive-copy of `LastIncidentAt`.
 - `internal/tools/stats_test.go` — 4 cases: read-only flag, declaration basics, Run returns the expected shape with and without incidents.
 - `internal/adapters/composed/*_test.go` — the composed provider with every external dependency faked once in `fakes_test.go`: in-memory STT/LLM/TTS stage doubles, and fake `whisper-cli` / `say` / `piper` binaries (the test binary re-invoked through a symlink). Covers the utterance pipeline, tool-call round trips and timeouts, graceful degradation when binaries are missing, WAV parsing/resampling, and an end-to-end run of the real core gate on top of the provider (read-only inline, gated ack, voice confirmation, SYSTEM NOTE).
+- `internal/adapters/gemini/client_test.go` — genai client config per backend (Gemini API vs Vertex project/location/global default, never carrying credentials), startup validation (API key only for gemini, project only for vertex), `GOOGLE_GENAI_USE_VERTEXAI` handling, and an unconnected Live provider failing sends cleanly. No network.
 - `internal/adapters/gemini/text_test.go` — reply parsing for the Flash text brain (thought parts never spoken, tool calls extracted, blocked prompts are errors).
 
 ## Layout
@@ -311,7 +345,7 @@ cmd/voice-control-loop/          entrypoint, flags, signal handling, wiring, Atl
 internal/ports/                  the canonical port interfaces + shared types (defined once)
 internal/ports/portstest/        the single set of in-memory fakes for every port
 internal/core/                   control loop, confirm gate, tool registry, status store, wake window, activity
-internal/adapters/gemini/        Gemini Live provider + Flash text brain (only genai importer)
+internal/adapters/gemini/        Gemini Live provider + Flash text brain + the one genai client constructor (gemini | vertex)
 internal/adapters/composed/      composed provider: whisper.cpp STT + text LLM + say/Piper TTS
 internal/adapters/voice/         malgo mic capture, speaker playback, PTT / half-duplex mic gate
 internal/adapters/sim/           simulated stream-health source
